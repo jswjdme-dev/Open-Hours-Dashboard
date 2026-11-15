@@ -408,6 +408,7 @@ export default function App() {
       case 'website-projects':
         return (
           <WebsiteProjectsPage
+            currentRole={effectiveRole}
             onOpenClientWorkspace={(id, name) =>
               handleNavigate(`client-${id}`, name)
             }

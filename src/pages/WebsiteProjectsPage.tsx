@@ -15,6 +15,7 @@ import {
   ProjectRevealConfig,
   RevealStyle,
   ProjectRevealToken,
+  Role,
 } from '../types/index.ts';
 import {
   getWebsiteProjects,
@@ -46,8 +47,14 @@ import { RevealSequenceOverlay } from '../components/preview/RevealSequenceOverl
 import { CustomProjectManager } from '../components/website/CustomProjectManager.tsx';
 import { ReactSchemaForm } from '../components/website/ReactSchemaForm.tsx';
 import { ReactTemplatePreview } from '../components/website/ReactTemplatePreview.tsx';
+import { ReactPreviewLinksPanel } from '../components/website/ReactPreviewLinksPanel.tsx';
 import { generateReactConfigPack } from '../lib/reactExportPack.ts';
-import { extractDefaultConfig } from '../lib/reactTemplateManifest.ts';
+import {
+  buildReactOutboundConfig,
+  extractExplicitConfigPaths,
+  normalizeToNestedConfig,
+  validateReactTemplateManifest,
+} from '../lib/reactTemplateManifest.ts';
 import {
   renderWebsiteTemplate,
   isContrastAccessible,
@@ -109,6 +116,7 @@ import {
 interface WebsiteProjectsPageProps {
   initialProjectId?: string | null;
   initialClientId?: string | null;
+  currentRole?: Role;
   onOpenClientWorkspace?: (clientId: string, clientName: string) => void;
 }
 
@@ -124,6 +132,7 @@ const WEB_SAFE_FONTS = [
 export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
   initialProjectId,
   initialClientId,
+  currentRole,
   onOpenClientWorkspace,
 }) => {
   const [projects, setProjects] = useState<WebsiteProject[]>([]);
@@ -190,6 +199,8 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
   const [images, setImages] = useState<DemoSiteImage[]>([]);
   const [socialLinks, setSocialLinks] = useState<DemoSiteSocialLink[]>([]);
   const [reactConfig, setReactConfig] = useState<Record<string, any>>({});
+  const [touchedReactKeys, setTouchedReactKeys] = useState<Set<string>>(new Set());
+  const [previewResendTrigger, setPreviewResendTrigger] = useState<number>(0);
   const [includePublicContactReactExport, setIncludePublicContactReactExport] = useState<boolean>(false);
 
   // Brand State
@@ -227,7 +238,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const loadData = async () => {
+  const loadData = async (skipAutoOpen = false) => {
     setLoading(true);
     try {
       const [projList, tplList, clList, partList] = await Promise.all([
@@ -241,15 +252,17 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
       setClients(clList);
       setPartners(partList);
 
-      if (initialProjectId) {
-        const found = projList.find((p) => p.id === initialProjectId);
-        if (found) {
-          openProjectInBuilder(found);
-        }
-      } else if (initialClientId) {
-        const clientProjs = projList.filter((p) => p.clientId === initialClientId);
-        if (clientProjs.length > 0) {
-          openProjectInBuilder(clientProjs[0]);
+      if (!skipAutoOpen) {
+        if (initialProjectId) {
+          const found = projList.find((p) => p.id === initialProjectId);
+          if (found) {
+            openProjectInBuilder(found, tplList);
+          }
+        } else if (initialClientId) {
+          const clientProjs = projList.filter((p) => p.clientId === initialClientId);
+          if (clientProjs.length > 0) {
+            openProjectInBuilder(clientProjs[0], tplList);
+          }
         }
       }
     } catch (err) {
@@ -260,13 +273,27 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
   };
 
   useEffect(() => {
-    loadData();
+    loadData(false);
   }, [initialProjectId, initialClientId]);
 
   // Selected Template Object
   const selectedTemplate = useMemo(() => {
     return templates.find((t) => t.id === formTemplateId) || templates[0] || null;
   }, [templates, formTemplateId]);
+
+  // Strictly nested outbound config (omits untouched defaults, keeps deliberately cleared "")
+  const outboundReactConfig = useMemo(() => {
+    if (selectedTemplate?.templateType !== 'react') return {};
+    return buildReactOutboundConfig(selectedTemplate.manifest, reactConfig, touchedReactKeys);
+  }, [selectedTemplate, reactConfig, touchedReactKeys]);
+
+  // Any warnings from React template manifest validation
+  const reactTemplateWarnings = useMemo(() => {
+    if (selectedTemplate?.templateType !== 'react' || !selectedTemplate.manifest) return [];
+    return validateReactTemplateManifest(selectedTemplate.manifest, {
+      confirmedExternalDomain: true,
+    }).warnings;
+  }, [selectedTemplate]);
 
   // Template usage counts
   const templateUsageCounts = useMemo(() => {
@@ -278,7 +305,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
   }, [projects]);
 
   // Open Project in Builder
-  const openProjectInBuilder = (project: WebsiteProject) => {
+  const openProjectInBuilder = (project: WebsiteProject, tplListOverride?: WebsiteTemplate[]) => {
     setActiveProject(project);
     setFormTitle(project.title);
     setFormClientId(project.clientId || '');
@@ -328,14 +355,16 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
       setRevealTokens([]);
     }
 
-    // React Config initialization
-    const projectTpl = templates.find((t) => t.id === project.templateId);
+    // React Config initialization (preserve saved values & explicitly cleared "" paths)
+    const tplListToUse = tplListOverride || templates;
+    const projectTpl = tplListToUse.find((t) => t.id === project.templateId);
     if (project.reactConfig && Object.keys(project.reactConfig).length > 0) {
-      setReactConfig(project.reactConfig);
-    } else if (projectTpl?.templateType === 'react' && projectTpl.manifest) {
-      setReactConfig(extractDefaultConfig(projectTpl.manifest));
+      const normalizedSaved = normalizeToNestedConfig(project.reactConfig);
+      setReactConfig(normalizedSaved);
+      setTouchedReactKeys(extractExplicitConfigPaths(normalizedSaved, projectTpl?.manifest));
     } else {
       setReactConfig({});
+      setTouchedReactKeys(new Set());
     }
 
     setBuilderStep(1);
@@ -434,11 +463,8 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
     setSeed(Date.now() % 10000);
     setShuffleHistory([]);
 
-    if (defaultTpl?.templateType === 'react' && defaultTpl.manifest) {
-      setReactConfig(extractDefaultConfig(defaultTpl.manifest));
-    } else {
-      setReactConfig({});
-    }
+    setReactConfig({});
+    setTouchedReactKeys(new Set());
 
     setBuilderStep(1);
     setBuilderOpen(true);
@@ -799,16 +825,21 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
   }, [formTemplateId, currentBrand, currentVariation, projects, activeProject]);
 
   // Action: Save Draft
-  const handleSaveDraft = async () => {
+  const handleSaveDraft = async (): Promise<boolean> => {
     const isReact = selectedTemplate?.templateType === 'react';
     const effectiveBusinessName = isReact
-      ? (reactConfig?.details?.businessName || reactConfig?.businessName || businessName || formTitle || 'Website Concept')
+      ? (outboundReactConfig?.details?.businessName ||
+         outboundReactConfig?.details?.hero?.title ||
+         outboundReactConfig?.businessName ||
+         businessName ||
+         formTitle ||
+         'Website Concept')
       : businessName;
 
     if (!effectiveBusinessName.trim()) {
       showToast('Please enter a business name in Step 1.');
       setBuilderStep(1);
-      return;
+      return false;
     }
     setSaving(true);
     try {
@@ -820,7 +851,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
         templateId: formTemplateId || 'tpl_sample_01',
         templateVersion: selectedTemplate?.version || 1,
         templateType: selectedTemplate?.templateType || 'html',
-        reactConfig: isReact ? reactConfig : undefined,
+        reactConfig: isReact ? outboundReactConfig : undefined,
         details: currentDetails,
         brand: currentBrand,
         variation: currentVariation,
@@ -833,11 +864,22 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
       });
       setActiveProject(saved);
       showToast('Project saved as Draft.');
-      loadData();
+      await loadData(true);
+      return true;
     } catch (err: any) {
       showToast(err.message || 'Failed to save project.');
+      return false;
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Action: Save Draft and immediately resend OH_CONFIG to preview
+  const handleSaveAndUpdatePreview = async () => {
+    const ok = await handleSaveDraft();
+    if (ok) {
+      setPreviewResendTrigger((c) => c + 1);
+      showToast('Draft saved and preview updated.');
     }
   };
 
@@ -850,7 +892,12 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
     }
     const isReact = selectedTemplate?.templateType === 'react';
     const effectiveBusinessName = isReact
-      ? (reactConfig?.details?.businessName || reactConfig?.businessName || businessName || formTitle || 'Website Concept')
+      ? (outboundReactConfig?.details?.businessName ||
+         outboundReactConfig?.details?.hero?.title ||
+         outboundReactConfig?.businessName ||
+         businessName ||
+         formTitle ||
+         'Website Concept')
       : businessName;
 
     setSaving(true);
@@ -864,7 +911,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
         templateId: formTemplateId || 'tpl_sample_01',
         templateVersion: selectedTemplate?.version || 1,
         templateType: selectedTemplate?.templateType || 'html',
-        reactConfig: isReact ? reactConfig : undefined,
+        reactConfig: isReact ? outboundReactConfig : undefined,
         details: currentDetails,
         brand: currentBrand,
         variation: currentVariation,
@@ -880,7 +927,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
       const shared = await shareWebsiteProjectToClient(saved.id);
       setActiveProject(shared);
       showToast(`Website project (v${shared.version}) shared to client portal!`);
-      loadData();
+      await loadData(true);
     } catch (err: any) {
       showToast(err.message || 'Failed to share to client portal.');
     } finally {
@@ -907,7 +954,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
       );
       setActiveProject(updated);
       showToast('Reveal settings saved successfully.');
-      loadData();
+      loadData(true);
     } catch (err: any) {
       showToast(err.message || 'Failed to update reveal configuration.');
     } finally {
@@ -921,7 +968,12 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
     if (!targetProjectId) {
       const isReact = selectedTemplate?.templateType === 'react';
       const effectiveBusinessName = isReact
-        ? (reactConfig?.details?.businessName || reactConfig?.businessName || businessName || formTitle || 'Website Concept')
+        ? (outboundReactConfig?.details?.businessName ||
+           outboundReactConfig?.details?.hero?.title ||
+           outboundReactConfig?.businessName ||
+           businessName ||
+           formTitle ||
+           'Website Concept')
         : businessName;
 
       if (!effectiveBusinessName.trim()) {
@@ -939,7 +991,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
           templateId: formTemplateId || 'tpl_sample_01',
           templateVersion: selectedTemplate?.version || 1,
           templateType: selectedTemplate?.templateType || 'html',
-          reactConfig: isReact ? reactConfig : undefined,
+          reactConfig: isReact ? outboundReactConfig : undefined,
           details: currentDetails,
           brand: currentBrand,
           variation: currentVariation,
@@ -952,7 +1004,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
         });
         setActiveProject(saved);
         targetProjectId = saved.id;
-        loadData();
+        await loadData(true);
       } catch (err: any) {
         showToast(err.message || 'Failed to create project draft before token generation.');
         setSaving(false);
@@ -1138,7 +1190,7 @@ and external script injection has been eliminated.
       const pack = generateReactConfigPack({
         projectTitle: projTitle,
         templateName: selectedTemplate?.name || 'React Template',
-        config: reactConfig,
+        config: outboundReactConfig,
         includePublicContactDetails: includePublicContactReactExport,
       });
 
@@ -1154,7 +1206,7 @@ and external script injection has been eliminated.
 
       if (activeProject) {
         await exportWebsiteProject(activeProject.id, 'zip', true);
-        loadData();
+        loadData(true);
       }
 
       showToast(`Exported config pack "${pack.filename}"!`);
@@ -1839,6 +1891,19 @@ and external script injection has been eliminated.
                         manifest={selectedTemplate.manifest}
                         config={reactConfig}
                         onChange={(newCfg) => setReactConfig(newCfg)}
+                        touchedKeys={touchedReactKeys}
+                        onFieldTouched={(key) => {
+                          setTouchedReactKeys((prev) => {
+                            if (prev.has(key)) return prev;
+                            const next = new Set(prev);
+                            next.add(key);
+                            return next;
+                          });
+                        }}
+                        onSaveDraft={handleSaveDraft}
+                        onSaveAndUpdatePreview={handleSaveAndUpdatePreview}
+                        onNextStep={() => setBuilderStep(2)}
+                        saving={saving}
                         client={clients.find((c) => c.id === formClientId)}
                         onClientSelect={(cId) => setFormClientId(cId)}
                         allClients={clients}
@@ -1847,16 +1912,6 @@ and external script injection has been eliminated.
                         otherProjects={projects.filter((p) => !activeProject || p.id !== activeProject.id)}
                         currentTemplateId={formTemplateId}
                       />
-                      <div className="pt-3 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setBuilderStep(2)}
-                          className="px-4 py-2 bg-[#101828] text-white text-xs font-bold rounded-lg hover:bg-black transition-all cursor-pointer inline-flex items-center gap-1.5"
-                        >
-                          <span>Next: Select Template</span>
-                          <ChevronRight size={14} />
-                        </button>
-                      </div>
                     </div>
                   ) : (
                     <div className="space-y-5 animate-in fade-in duration-150">
@@ -2304,9 +2359,7 @@ and external script injection has been eliminated.
                             onClick={() => {
                               setFormTemplateId(tpl.id);
                               if (tpl.templateType === 'react' && tpl.manifest) {
-                                if (!reactConfig || Object.keys(reactConfig).length === 0) {
-                                  setReactConfig(extractDefaultConfig(tpl.manifest));
-                                }
+                                setReactConfig((prev) => normalizeToNestedConfig(prev));
                               }
                               // Auto-detect template sections & variants
                               if (tpl.sections && tpl.sections.length > 0) {
@@ -2818,6 +2871,31 @@ and external script injection has been eliminated.
                       )}
                     </div>
 
+                    {selectedTemplate?.templateType === 'react' && (
+                      <ReactPreviewLinksPanel
+                        projectId={activeProject?.id}
+                        projectLabel={
+                          (formTitle || '').trim() ||
+                          (businessName || '').trim() ||
+                          (outboundReactConfig?.details?.businessName && String(outboundReactConfig.details.businessName).trim()) ||
+                          activeProject?.title ||
+                          'Website Concept'
+                        }
+                        alternateLabels={[
+                          formTitle,
+                          businessName,
+                          activeProject?.title || '',
+                          activeProject?.details?.businessName || '',
+                          String(outboundReactConfig?.details?.businessName || ''),
+                        ]}
+                        templateKey={selectedTemplate.id}
+                        templatePreviewUrl={selectedTemplate.previewUrl || selectedTemplate.manifest?.previewUrl || ''}
+                        outboundConfig={outboundReactConfig}
+                        currentRole={currentRole}
+                        onNotify={showToast}
+                      />
+                    )}
+
                     <div className="pt-3 flex justify-between">
                       <button
                         type="button"
@@ -2981,6 +3059,34 @@ and external script injection has been eliminated.
                         </button>
                       </div>
                     </div>
+
+                    {/* React Hosted Preview Links (Supabase) */}
+                    {selectedTemplate?.templateType === 'react' && (
+                      <div className="pt-2 border-t border-black/5">
+                        <ReactPreviewLinksPanel
+                          projectId={activeProject?.id}
+                          projectLabel={
+                            (formTitle || '').trim() ||
+                            (businessName || '').trim() ||
+                            (outboundReactConfig?.details?.businessName && String(outboundReactConfig.details.businessName).trim()) ||
+                            activeProject?.title ||
+                            'Website Concept'
+                          }
+                          alternateLabels={[
+                            formTitle,
+                            businessName,
+                            activeProject?.title || '',
+                            activeProject?.details?.businessName || '',
+                            String(outboundReactConfig?.details?.businessName || ''),
+                          ]}
+                          templateKey={selectedTemplate.id}
+                          templatePreviewUrl={selectedTemplate.previewUrl || selectedTemplate.manifest?.previewUrl || ''}
+                          outboundConfig={outboundReactConfig}
+                          currentRole={currentRole}
+                          onNotify={showToast}
+                        />
+                      </div>
+                    )}
 
                     {/* Public Link Generator & Active Tokens */}
                     <div className="pt-2 border-t border-black/5 space-y-4">
@@ -3236,15 +3342,18 @@ and external script injection has been eliminated.
                   )
                 ) : (
                   /* Sandboxed iframe container */
-                  selectedTemplate?.templateType === 'react' && selectedTemplate.previewUrl ? (
+                  selectedTemplate?.templateType === 'react' && (selectedTemplate.previewUrl || selectedTemplate.manifest?.previewUrl) ? (
                     <div className="flex-1 p-4 flex flex-col overflow-auto">
                       <ReactTemplatePreview
-                        previewUrl={selectedTemplate.previewUrl}
-                        config={reactConfig}
+                        previewUrl={selectedTemplate.previewUrl || selectedTemplate.manifest?.previewUrl || ''}
+                        config={outboundReactConfig}
                         withRibbon={true}
                         ribbonText="Demo Concept"
                         devicePreset={previewDevice}
                         onDevicePresetChange={setPreviewDevice}
+                        isAdmin={true}
+                        warnings={reactTemplateWarnings}
+                        forceSendTrigger={previewResendTrigger}
                       />
                     </div>
                   ) : (

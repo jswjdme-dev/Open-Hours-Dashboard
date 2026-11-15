@@ -2230,3 +2230,38 @@ export interface PublicPreviewData {
   revealIntroPrefix?: string;
   revealIntroSuffix?: string;
 }
+
+// ==========================================
+// HOSTED WEBSITE PREVIEW LINKS (Supabase website_previews)
+// ==========================================
+
+export type WebsitePreviewLinkStatus = 'Active' | 'Expired' | 'Revoked';
+
+export interface WebsitePreviewLink {
+  id: string;
+  label: string;
+  templateKey: string;
+  createdAt?: string | null;
+  expiresAt: string;
+  revokedAt?: string | null;
+  viewCount: number;
+  lastViewedAt?: string | null;
+  deletedAt?: string | null;
+  status: WebsitePreviewLinkStatus;
+  token?: string | null; // Memory-only when returned by SELECT/RPC; never persisted to localStorage or audit logs
+  previewUrl?: string | null; // Memory-only full URL built via buildReactPreviewPublicUrl
+}
+
+export interface WebsitePreviewListResult {
+  links: WebsitePreviewLink[];
+  tokenSelectFallbackWarning?: string;
+}
+
+export interface CreateWebsitePreviewResult {
+  link: WebsitePreviewLink;
+  previewUrl: string;
+  expiresAt: string;
+  token: string;
+}
+
+

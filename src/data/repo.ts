@@ -162,6 +162,10 @@ import {
   WebsiteStudioSettings,
   WebsiteTemplateType,
   ReactTemplateManifest,
+  WebsitePreviewLinkStatus,
+  WebsitePreviewLink,
+  WebsitePreviewListResult,
+  CreateWebsitePreviewResult,
 } from '../types/index.ts';
 import type { AttentionItem } from '../lib/metrics.ts';
 import {
@@ -4592,6 +4596,16 @@ export function assertNoForbiddenFieldsInPartnerPortalViewModel(data: any): { cl
     'leadScoring',
     'invoices',
     'files',
+    'websitePreviews',
+    'website_previews',
+    'viewCount',
+    'view_count',
+    'lastViewedAt',
+    'last_viewed_at',
+    'token',
+    'previewToken',
+    'tokenHash',
+    'token_hash',
   ];
 
   const found: string[] = [];
@@ -7062,6 +7076,16 @@ export function assertNoForbiddenFieldsInPortalViewModel(data: any): { clean: bo
     'repoName',
     'repoOwner',
     'commitSha',
+    'websitePreviews',
+    'website_previews',
+    'viewCount',
+    'view_count',
+    'lastViewedAt',
+    'last_viewed_at',
+    'token',
+    'previewToken',
+    'tokenHash',
+    'token_hash',
   ];
 
   const found: string[] = [];
@@ -7238,6 +7262,14 @@ export function assertNoForbiddenFieldsInGuestPortalViewModel(data: any): { clea
     'revenue',
     'payments',
     'invoices',
+    'token',
+    'previewToken',
+    'tokenHash',
+    'token_hash',
+    'websitePreviews',
+    'website_previews',
+    'viewCount',
+    'view_count',
   ];
 
   function inspect(obj: any, path = '') {
@@ -16488,6 +16520,16 @@ export function assertNoForbiddenFieldsInPublicPreview(data: any): { clean: bool
     'repoName',
     'repoOwner',
     'commitSha',
+    'websitePreviews',
+    'website_previews',
+    'viewCount',
+    'view_count',
+    'lastViewedAt',
+    'last_viewed_at',
+    'previewToken',
+    'hostedPreviewUrl',
+    'tokenHash',
+    'token_hash',
   ];
 
   const found: string[] = [];
@@ -16501,6 +16543,14 @@ export function assertNoForbiddenFieldsInPublicPreview(data: any): { clean: bool
       const currentPath = path ? `${path}.${key}` : key;
       if (FORBIDDEN_PREVIEW_KEYS.includes(key)) {
         found.push(currentPath);
+      }
+      if (key === 'token') {
+        const val = typeof obj[key] === 'string' ? obj[key] : '';
+        // Only reveal links (/preview/rvl_...) legitimately carry a reveal token at top-level PublicPreviewData.
+        // Any hosted website_previews token or nested token must never appear.
+        if (currentPath !== 'token' || !val.startsWith('rvl_')) {
+          found.push(currentPath);
+        }
       }
       inspect(obj[key], currentPath);
     }
@@ -16946,4 +16996,463 @@ export async function getCustomWebsiteAttentionItems(): Promise<AttentionItem[]>
 
   return items;
 }
+
+// ==========================================
+// HOSTED WEBSITE PREVIEW LINKS (Supabase website_previews)
+// ==========================================
+
+const PREVIEW_SELECT_WITH_CREATED_AND_TOKEN =
+  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, created_at, token';
+const PREVIEW_SELECT_WITH_TOKEN =
+  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, token';
+const PREVIEW_SELECT_WITH_CREATED =
+  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, created_at';
+const PREVIEW_SELECT_STRICT =
+  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at';
+
+export function deriveWebsitePreviewStatus(
+  expiresAt: string,
+  revokedAt?: string | null,
+  nowMs = Date.now()
+): WebsitePreviewLinkStatus {
+  if (revokedAt) return 'Revoked';
+  const expMs = new Date(expiresAt).getTime();
+  if (isNaN(expMs) || expMs <= nowMs) return 'Expired';
+  return 'Active';
+}
+
+export function buildReactPreviewPublicUrl(templatePreviewUrl: string, token: string): string {
+  const cleanUrl = (templatePreviewUrl || '').trim();
+  const cleanToken = (token || '').trim();
+  if (!cleanUrl) {
+    throw new Error('Template preview URL is missing. Cannot build hosted preview link.');
+  }
+  if (!cleanToken) {
+    throw new Error('Preview token was not returned by Supabase.');
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleanUrl);
+  } catch {
+    throw new Error('Template preview URL is not a valid URL.');
+  }
+  const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  if (parsed.protocol !== 'https:' && !(isLocalhost && parsed.protocol === 'http:')) {
+    throw new Error('Template preview URL must use HTTPS.');
+  }
+  return `${parsed.origin}/?p=${encodeURIComponent(cleanToken)}`;
+}
+
+function resolveTemplatePreviewUrlForKey(templateKey: string, templatePreviewUrlOverride?: string): string {
+  const direct = (templatePreviewUrlOverride || '').trim();
+  if (direct) return direct;
+  const matched = websiteTemplatesStore.find((t) => t.id === templateKey);
+  return (matched?.previewUrl || matched?.manifest?.previewUrl || '').trim();
+}
+
+function mapSupabasePreviewRow(row: any, templatePreviewUrlOverride?: string): WebsitePreviewLink {
+  const expiresAt = String(row?.expires_at || '');
+  const revokedAt = row?.revoked_at ? String(row.revoked_at) : null;
+  const templateKey = String(row?.template_key || '');
+  const rawToken = typeof row?.token === 'string' && row.token.trim().length > 0 ? row.token.trim() : null;
+  const resolvedBaseUrl = resolveTemplatePreviewUrlForKey(templateKey, templatePreviewUrlOverride);
+
+  let builtUrl: string | null = null;
+  if (rawToken && resolvedBaseUrl) {
+    try {
+      builtUrl = buildReactPreviewPublicUrl(resolvedBaseUrl, rawToken);
+    } catch {
+      builtUrl = null;
+    }
+  }
+
+  return {
+    id: String(row?.id || ''),
+    label: String(row?.label || ''),
+    templateKey,
+    createdAt: row?.created_at ? String(row.created_at) : null,
+    expiresAt,
+    revokedAt,
+    viewCount: typeof row?.view_count === 'number' ? row.view_count : Number(row?.view_count || 0),
+    lastViewedAt: row?.last_viewed_at ? String(row.last_viewed_at) : null,
+    deletedAt: row?.deleted_at ? String(row.deleted_at) : null,
+    status: deriveWebsitePreviewStatus(expiresAt, revokedAt),
+    token: rawToken,
+    previewUrl: builtUrl,
+  };
+}
+
+function formatSupabasePreviewError(error: any, fallback: string): string {
+  const code = String(error?.code || '');
+  const status = Number(error?.status || 0);
+  const rawMsg = String(error?.message || '');
+  const lower = rawMsg.toLowerCase();
+
+  if (
+    code === '42501' ||
+    status === 403 ||
+    lower.includes('row-level security') ||
+    lower.includes('permission denied') ||
+    lower.includes('not authorized') ||
+    lower.includes('only admin') ||
+    lower.includes('account_manager')
+  ) {
+    return 'Permission denied: only signed-in Admin or Account Manager users can manage hosted preview links.';
+  }
+
+  if (
+    status === 401 ||
+    lower.includes('jwt') ||
+    lower.includes('not authenticated') ||
+    lower.includes('invalid token') ||
+    lower.includes('auth session missing')
+  ) {
+    return 'You are not signed in. Please sign in with an Admin or Account Manager account and try again.';
+  }
+
+  if (
+    lower.includes('failed to fetch') ||
+    lower.includes('networkerror') ||
+    lower.includes('network request failed') ||
+    lower.includes('load failed')
+  ) {
+    return 'Network error contacting Supabase. Check your connection and try again.';
+  }
+
+  return rawMsg ? `${fallback}: ${rawMsg}` : fallback;
+}
+
+function isMissingCreatedAtColumnError(error: any): boolean {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    (code === '42703' || code === 'PGRST204' || msg.includes('does not exist') || msg.includes('schema cache')) &&
+    msg.includes('created_at')
+  );
+}
+
+function isTokenColumnSelectError(error: any): boolean {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  const isColumnOrRlsColErr =
+    code === '42703' ||
+    code === 'PGRST204' ||
+    code === '42501' ||
+    msg.includes('does not exist') ||
+    msg.includes('schema cache') ||
+    msg.includes('column') ||
+    msg.includes('permission denied');
+  return isColumnOrRlsColErr && msg.includes('token');
+}
+
+async function requireAuthenticatedPreviewClient(clientOverride?: any): Promise<any> {
+  if (clientOverride) {
+    const { data: sessionData, error: sessionErr } = await clientOverride.auth.getSession();
+    if (sessionErr) {
+      throw new Error(formatSupabasePreviewError(sessionErr, 'Failed to verify Supabase session'));
+    }
+    if (!sessionData?.session) {
+      throw new Error('You must be signed in to manage hosted preview links.');
+    }
+    return clientOverride;
+  }
+
+  if (!isSupabaseConfigured || !supabase) {
+    throw new Error('Supabase is not configured. Hosted preview links require an active Supabase connection.');
+  }
+
+  let sessionResult: any;
+  try {
+    sessionResult = await supabase.auth.getSession();
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Failed to check authentication status'));
+  }
+
+  if (sessionResult?.error) {
+    throw new Error(formatSupabasePreviewError(sessionResult.error, 'Failed to check authentication status'));
+  }
+
+  if (!sessionResult?.data?.session) {
+    throw new Error('You must be signed in to manage hosted preview links.');
+  }
+
+  return supabase;
+}
+
+export async function createWebsitePreviewLink(
+  params: {
+    config: Record<string, any>;
+    label: string;
+    templateKey: string;
+    templatePreviewUrl: string;
+    days?: number;
+    projectId?: string;
+  },
+  actorName = 'Admin',
+  clientOverride?: any
+): Promise<CreateWebsitePreviewResult> {
+  const cleanLabel = (params.label || '').trim();
+  const cleanTemplateKey = (params.templateKey || '').trim();
+  if (!cleanLabel) {
+    throw new Error('A project or business name label is required before creating a preview link.');
+  }
+  if (!cleanTemplateKey) {
+    throw new Error('Template key is missing.');
+  }
+
+  const candidateDays =
+    typeof params.days === 'number' && !isNaN(params.days)
+      ? params.days
+      : websiteStudioSettingsStore.demoLifetimeDays;
+
+  if (typeof candidateDays !== 'number' || isNaN(candidateDays)) {
+    throw new Error('Preview link lifetime (days) must be a valid number between 1 and 365.');
+  }
+
+  const safeDays = Math.round(candidateDays);
+  if (safeDays < 1 || safeDays > 365) {
+    throw new Error('Preview link lifetime must be between 1 and 365 days.');
+  }
+
+  // Validate preview URL origin cleanly up front
+  const originCheck = new URL(params.templatePreviewUrl.trim());
+  const isLocal = originCheck.hostname === 'localhost' || originCheck.hostname === '127.0.0.1';
+  if (originCheck.protocol !== 'https:' && !(isLocal && originCheck.protocol === 'http:')) {
+    throw new Error('Template preview URL must use HTTPS.');
+  }
+
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+
+  let rpcResponse: any;
+  try {
+    rpcResponse = await client.rpc('create_website_preview', {
+      p_config: params.config || {},
+      p_label: cleanLabel,
+      p_template_key: cleanTemplateKey,
+      p_days: safeDays,
+    });
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to create hosted preview link'));
+  }
+
+  if (rpcResponse?.error) {
+    throw new Error(formatSupabasePreviewError(rpcResponse.error, 'Unable to create hosted preview link'));
+  }
+
+  const row = Array.isArray(rpcResponse?.data) ? rpcResponse.data[0] : rpcResponse?.data;
+  const token = typeof row?.token === 'string' ? row.token.trim() : '';
+  const id = String(row?.id || '');
+  const expiresAt = String(row?.expires_at || '');
+
+  if (!id || !token || !expiresAt) {
+    throw new Error('Supabase did not return a complete preview link response.');
+  }
+
+  const previewUrl = buildReactPreviewPublicUrl(params.templatePreviewUrl, token);
+
+  const createdLink: WebsitePreviewLink = {
+    id,
+    label: cleanLabel,
+    templateKey: cleanTemplateKey,
+    createdAt: new Date().toISOString(),
+    expiresAt,
+    revokedAt: null,
+    viewCount: 0,
+    lastViewedAt: null,
+    deletedAt: null,
+    status: deriveWebsitePreviewStatus(expiresAt, null),
+    token,
+    previewUrl,
+  };
+
+  // Audit mutation without ever logging the plaintext token
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_preview_create`,
+    leadId: params.projectId || 'website-studio',
+    type: 'note',
+    text: `Hosted preview link created (ID: ${id}, label: "${cleanLabel}", template: ${cleanTemplateKey}, expires: ${expiresAt}) by ${actorName}.`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actorName,
+  });
+  saveStateToStorage();
+
+  return {
+    link: createdLink,
+    previewUrl,
+    expiresAt,
+    token,
+  };
+}
+
+export async function listWebsitePreviewLinksWithMeta(
+  params?: {
+    templateKey?: string;
+    labels?: string[];
+    templatePreviewUrl?: string;
+  },
+  clientOverride?: any
+): Promise<WebsitePreviewListResult> {
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+  let tokenSelectFallbackWarning: string | undefined;
+
+  const runSelect = async (columns: string) => {
+    let query = client
+      .from('website_previews')
+      .select(columns)
+      .is('deleted_at', null);
+
+    if (params?.templateKey) {
+      query = query.eq('template_key', params.templateKey);
+    }
+
+    return query.order('expires_at', { ascending: false });
+  };
+
+  let res: any;
+  try {
+    res = await runSelect(PREVIEW_SELECT_WITH_CREATED_AND_TOKEN);
+    if (res?.error && isMissingCreatedAtColumnError(res.error)) {
+      res = await runSelect(PREVIEW_SELECT_WITH_TOKEN);
+    }
+    if (res?.error && isTokenColumnSelectError(res.error)) {
+      tokenSelectFallbackWarning =
+        'Hosted link tokens could not be loaded from Supabase (token column unavailable or restricted). Showing metadata only.';
+      res = await runSelect(PREVIEW_SELECT_WITH_CREATED);
+      if (res?.error && isMissingCreatedAtColumnError(res.error)) {
+        res = await runSelect(PREVIEW_SELECT_STRICT);
+      }
+    }
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to load hosted preview links'));
+  }
+
+  if (res?.error) {
+    throw new Error(formatSupabasePreviewError(res.error, 'Unable to load hosted preview links'));
+  }
+
+  const normalizedLabels = (params?.labels || [])
+    .map((l) => l.trim().toLowerCase())
+    .filter(Boolean);
+
+  const mapped = ((res?.data || []) as any[])
+    .filter((row) => !row.deleted_at)
+    .map((row) => mapSupabasePreviewRow(row, params?.templatePreviewUrl));
+
+  const filtered =
+    normalizedLabels.length > 0
+      ? mapped.filter((item) => normalizedLabels.includes(item.label.trim().toLowerCase()))
+      : mapped;
+
+  filtered.sort((a, b) => {
+    const aTime = new Date(a.createdAt || a.expiresAt).getTime() || 0;
+    const bTime = new Date(b.createdAt || b.expiresAt).getTime() || 0;
+    return bTime - aTime;
+  });
+
+  return {
+    links: filtered,
+    tokenSelectFallbackWarning,
+  };
+}
+
+export async function listWebsitePreviewLinks(
+  params?: {
+    templateKey?: string;
+    labels?: string[];
+    templatePreviewUrl?: string;
+  },
+  clientOverride?: any
+): Promise<WebsitePreviewLink[]> {
+  const result = await listWebsitePreviewLinksWithMeta(params, clientOverride);
+  return result.links;
+}
+
+export async function revokeWebsitePreviewLink(
+  id: string,
+  projectId?: string,
+  actorName = 'Admin',
+  clientOverride?: any
+): Promise<WebsitePreviewLink> {
+  if (!id) throw new Error('Preview link ID is required.');
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+  const nowIso = new Date().toISOString();
+
+  const runUpdate = async (columns: string) => {
+    return client
+      .from('website_previews')
+      .update({ revoked_at: nowIso })
+      .eq('id', id)
+      .is('deleted_at', null)
+      .select(columns)
+      .single();
+  };
+
+  let res: any;
+  try {
+    res = await runUpdate(PREVIEW_SELECT_WITH_CREATED_AND_TOKEN);
+    if (res?.error && isMissingCreatedAtColumnError(res.error)) {
+      res = await runUpdate(PREVIEW_SELECT_WITH_TOKEN);
+    }
+    if (res?.error && isTokenColumnSelectError(res.error)) {
+      res = await runUpdate(PREVIEW_SELECT_WITH_CREATED);
+      if (res?.error && isMissingCreatedAtColumnError(res.error)) {
+        res = await runUpdate(PREVIEW_SELECT_STRICT);
+      }
+    }
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to revoke preview link'));
+  }
+
+  if (res?.error) {
+    throw new Error(formatSupabasePreviewError(res.error, 'Unable to revoke preview link'));
+  }
+
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_preview_revoke`,
+    leadId: projectId || 'website-studio',
+    type: 'note',
+    text: `Hosted preview link revoked (ID: ${id}) by ${actorName}.`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actorName,
+  });
+  saveStateToStorage();
+
+  return mapSupabasePreviewRow(res.data);
+}
+
+export async function softDeleteWebsitePreviewLink(
+  id: string,
+  projectId?: string,
+  actorName = 'Admin',
+  clientOverride?: any
+): Promise<void> {
+  if (!id) throw new Error('Preview link ID is required.');
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+  const nowIso = new Date().toISOString();
+
+  let res: any;
+  try {
+    res = await client
+      .from('website_previews')
+      .update({ deleted_at: nowIso })
+      .eq('id', id);
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to delete preview link'));
+  }
+
+  if (res?.error) {
+    throw new Error(formatSupabasePreviewError(res.error, 'Unable to delete preview link'));
+  }
+
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_preview_delete`,
+    leadId: projectId || 'website-studio',
+    type: 'note',
+    text: `Hosted preview link soft-deleted (ID: ${id}) by ${actorName}.`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actorName,
+  });
+  saveStateToStorage();
+}
+
 

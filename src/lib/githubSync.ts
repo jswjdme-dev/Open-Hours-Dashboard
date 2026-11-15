@@ -281,6 +281,7 @@ export interface ScannedTemplateItem {
   sizeBytes: number;
   status: TemplateScanStatus;
   validatorReason?: string;
+  warnings?: string[];
   blobSha?: string;
   commitSha?: string;
   html?: string;
@@ -378,11 +379,21 @@ export async function scanGitHubTemplateSource(
   const cleanFolder = (source.folder || '').trim().replace(/^\/+|\/+$/g, '');
   const prefix = cleanFolder.length > 0 ? `${cleanFolder}/` : '';
 
+  // Check if repo has package.json or vite.config (app entry file indicators)
+  const hasAppConfig = treeEntries.some((e) => {
+    const p = e.path.toLowerCase();
+    return p === 'package.json' || p.startsWith('vite.config');
+  });
+
   // Filter HTML files under folder (if prefix provided; otherwise all HTML in repo)
   let htmlEntries = treeEntries.filter((entry) => {
     if (entry.type !== 'blob') return false;
     const lowerPath = entry.path.toLowerCase();
     if (!lowerPath.endsWith('.html') && !lowerPath.endsWith('.htm')) return false;
+    // When package.json or vite.config exists, root-level index.html is an app entry file, not a template candidate
+    if (hasAppConfig && (lowerPath === 'index.html' || lowerPath === 'index.htm')) {
+      return false;
+    }
     if (prefix) {
       return entry.path.startsWith(prefix);
     }
@@ -648,6 +659,7 @@ export async function scanGitHubTemplateSource(
       }
 
       const validation = validateReactTemplateManifest(parsed);
+      const warnings = validation.warnings || [];
       if (!validation.valid || !validation.manifest) {
         scannedItems.push({
           path: entry.path,
@@ -658,6 +670,7 @@ export async function scanGitHubTemplateSource(
           sizeBytes: fetchedBytes,
           status: 'Invalid',
           validatorReason: validation.errors.join('; '),
+          warnings: warnings.length > 0 ? warnings : undefined,
           blobSha: entry.sha,
           commitSha: headSha,
           templateType: 'react',
@@ -685,6 +698,7 @@ export async function scanGitHubTemplateSource(
         nicheTags: validation.manifest.tags || ['React', 'Config-driven'],
         sizeBytes: fetchedBytes,
         status,
+        warnings: warnings.length > 0 ? warnings : undefined,
         blobSha: entry.sha,
         commitSha: headSha,
         html: '',

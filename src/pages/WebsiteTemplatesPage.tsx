@@ -1209,6 +1209,16 @@ export const WebsiteTemplatesPage: React.FC = () => {
                                     {item.validatorReason}
                                   </div>
                                 )}
+                                {item.warnings && item.warnings.length > 0 && (
+                                  <div className="text-[10px] text-amber-800 bg-amber-50 p-1.5 rounded border border-amber-200 leading-snug space-y-0.5 mt-1">
+                                    {item.warnings.map((w, wIdx) => (
+                                      <div key={wIdx} className="flex items-start gap-1">
+                                        <span className="font-semibold shrink-0">Warning:</span>
+                                        <span>{w}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                                 {item.requiresDomainConfirmation && item.previewHost && (
                                   <label className="flex items-center gap-1.5 text-[10px] text-[#B54708] bg-[#FEF0C7] p-1.5 rounded border border-[#FEDF89] mt-1 cursor-pointer">
                                     <input

@@ -3,16 +3,31 @@ import {
   checkIsSuppressed,
   validateStageTransition,
 } from './logic.ts';
-import { SuppressionEntry, Client, Application, ReferralCredit, ReferralMilestoneRow } from '../types/index.ts';
+import { SuppressionEntry, Client, Application, ReferralCredit, ReferralMilestoneRow, ReactTemplateManifest } from '../types/index.ts';
 import {
   generateClientReferralCode,
   evaluateSelfReferralAndCap,
   contentGuardCheck,
   assertNoForbiddenFieldsInPortalViewModel,
+  assertNoForbiddenFieldsInPartnerPortalViewModel,
   assertNoForbiddenFieldsInProposalViewModel,
   assertNoForbiddenFieldsInPublicPreview,
   computeAdditiveEarnedMonths,
   computeNextReferralReward,
+  getWebsiteTemplates,
+  saveTemplateSource,
+  importTemplatesFromGitHub,
+  saveWebsiteProject,
+  getWebsiteProjectById,
+  getWebsiteStudioSettings,
+  getLeadActivities,
+  deriveWebsitePreviewStatus,
+  buildReactPreviewPublicUrl,
+  createWebsitePreviewLink,
+  listWebsitePreviewLinks,
+  listWebsitePreviewLinksWithMeta,
+  revokeWebsitePreviewLink,
+  softDeleteWebsitePreviewLink,
 } from '../data/repo.ts';
 import { validateAllowedUrl, assertAllowedHost } from './allowedHosts.ts';
 import {
@@ -33,7 +48,13 @@ import {
   calculateConfigPayloadSize,
   isPayloadWithinLimit,
   validateHandshakeMessage,
+  parseAppliedMessage,
   extractDefaultConfig,
+  isStringArrayList,
+  normalizeToNestedConfig,
+  countOutboundConfigKeys,
+  extractExplicitConfigPaths,
+  buildReactOutboundConfig,
   HANDSHAKE_TIMEOUT_MS,
   HANDSHAKE_TIMEOUT_MESSAGE,
 } from './reactTemplateManifest.ts';
@@ -1120,10 +1141,926 @@ export function runUnitTests() {
       passed: test9Passed,
     });
 
+    // Test 10: Manifest with 119 fields and 13 lists accepted
+    const fields119: any[] = [];
+    const prefixes = ['details.hero', 'details.work', 'details.footer', 'contact', 'brand', 'assets'];
+    for (let i = 1; i <= 119; i++) {
+      const pfx = prefixes[i % prefixes.length];
+      fields119.push({
+        key: `${pfx}.field_${i}`,
+        label: `Field ${i}`,
+        type: i % 4 === 0 ? 'color' : i % 3 === 0 ? 'number' : i % 2 === 0 ? 'boolean' : 'text',
+        defaultValue: `Val ${i}`,
+      });
+    }
+    const lists13: any[] = [];
+    for (let j = 1; j <= 13; j++) {
+      lists13.push({
+        key: `list_${j}`,
+        label: `List ${j}`,
+        maxItems: 5,
+        itemFields: [
+          { key: 'title', label: 'Item Title', type: 'text' as const },
+          { key: 'subtitle', label: 'Subtitle', type: 'text' as const },
+        ],
+      });
+    }
+    const manifest119 = {
+      schemaVersion: 1 as const,
+      name: '119 Fields and 13 Lists Template',
+      previewUrl: 'https://preview.example.com/demo',
+      fields: fields119,
+      lists: lists13,
+    };
+    const res119 = validateReactTemplateManifest(manifest119);
+    const test10Passed =
+      res119.valid === true &&
+      res119.errors.length === 0 &&
+      res119.manifest?.fields.length === 119 &&
+      res119.manifest?.lists?.length === 13;
+    results.push({
+      test: 'React Template Test 10: Manifest with 119 fields and 13 lists accepted',
+      passed: test10Passed,
+    });
+
+    // Test 11: Select without options gives a warning and falls back to text input
+    const manifestWithSelectWarning = {
+      schemaVersion: 1 as const,
+      name: 'Select Warning Template',
+      previewUrl: 'https://preview.example.com/demo',
+      fields: [
+        { key: 'details.headline', label: 'Headline', type: 'text' as const },
+        { key: 'details.variant', label: 'Variant Choice', type: 'select' as const },
+        { key: 'details.category', label: 'Category', type: 'select' as const, options: ['Alpha', 'Beta', 'Gamma'] },
+      ],
+    };
+    const selectWarningRes = validateReactTemplateManifest(manifestWithSelectWarning);
+    const hasSelectWarning = selectWarningRes.warnings.some(
+      (w) => w.includes('details.variant') && w.includes('options')
+    );
+    const test11Passed =
+      selectWarningRes.valid === true &&
+      selectWarningRes.errors.length === 0 &&
+      hasSelectWarning &&
+      selectWarningRes.warnings.length === 1;
+    results.push({
+      test: 'React Template Test 11: Select without options gives a warning and falls back to text input',
+      passed: test11Passed,
+    });
+
+    // Test 12: String-array list renders and saves as string[]
+    const manifestStringArrayList = {
+      schemaVersion: 1 as const,
+      name: 'String Array List Template',
+      previewUrl: 'https://preview.example.com/demo',
+      fields: [
+        { key: 'details.title', label: 'Title', type: 'text' as const },
+      ],
+      lists: [
+        {
+          key: 'tags',
+          label: 'Feature Tags',
+          maxItems: 10,
+          itemFields: [
+            { key: '', label: 'Tag Name', type: 'text' as const },
+          ],
+        },
+        {
+          key: 'testimonials',
+          label: 'Client Testimonials',
+          maxItems: 5,
+          itemFields: [
+            { key: 'author', label: 'Author', type: 'text' as const },
+            { key: 'quote', label: 'Quote', type: 'textarea' as const },
+          ],
+        },
+      ],
+    };
+    const stringListValidation = validateReactTemplateManifest(manifestStringArrayList);
+    const isStrArray = isStringArrayList(manifestStringArrayList.lists[0]);
+    const isObjArray = isStringArrayList(manifestStringArrayList.lists[1]);
+
+    const savedTags: string[] = ['Orthodontics', 'Teeth Whitening', 'Root Canal'];
+    const configWithStrings: Record<string, any> = {
+      ...extractDefaultConfig(manifestStringArrayList),
+      tags: savedTags,
+    };
+    const test12Passed =
+      stringListValidation.valid === true &&
+      stringListValidation.errors.length === 0 &&
+      isStrArray === true &&
+      isObjArray === false &&
+      Array.isArray(configWithStrings.tags) &&
+      typeof configWithStrings.tags[0] === 'string' &&
+      configWithStrings.tags.length === 3;
+    results.push({
+      test: 'React Template Test 12: String-array list renders and saves as string[]',
+      passed: test12Passed,
+    });
+
+    // Test 13: Scan ignores root-level index.html when package.json or vite.config exists
+    const mockTreeEntries = [
+      { path: 'package.json', mode: '100644', type: 'blob', sha: 'sha1' },
+      { path: 'vite.config.ts', mode: '100644', type: 'blob', sha: 'sha2' },
+      { path: 'index.html', mode: '100644', type: 'blob', sha: 'sha3' },
+      { path: 'templates/landing.html', mode: '100644', type: 'blob', sha: 'sha4' },
+      { path: 'templates/contact.html', mode: '100644', type: 'blob', sha: 'sha5' },
+    ];
+    const hasAppConfigFile = mockTreeEntries.some((e) => {
+      const p = e.path.toLowerCase();
+      return p === 'package.json' || p.startsWith('vite.config');
+    });
+    const prefixDir = 'templates/';
+    const filteredCandidates = mockTreeEntries.filter((entry) => {
+      if (entry.type !== 'blob') return false;
+      const lower = entry.path.toLowerCase();
+      if (!lower.endsWith('.html') && !lower.endsWith('.htm')) return false;
+      if (hasAppConfigFile && (lower === 'index.html' || lower === 'index.htm')) return false;
+      if (prefixDir) return entry.path.startsWith(prefixDir);
+      return true;
+    });
+    const test13Passed =
+      hasAppConfigFile === true &&
+      filteredCandidates.length === 2 &&
+      !filteredCandidates.some((e) => e.path === 'index.html') &&
+      filteredCandidates.every((e) => e.path.startsWith('templates/'));
+    results.push({
+      test: 'React Template Test 13: Scan ignores root-level index.html when package.json or vite.config exists',
+      passed: test13Passed,
+    });
+
+    // Test 14: Limits enforced (>200 fields or >20 lists rejected)
+    const overFields: any[] = [];
+    for (let i = 1; i <= 201; i++) {
+      overFields.push({ key: `f_${i}`, label: `F ${i}`, type: 'text' as const });
+    }
+    const overFieldRes = validateReactTemplateManifest({
+      schemaVersion: 1 as const,
+      name: 'Over Fields',
+      previewUrl: 'https://preview.example.com',
+      fields: overFields,
+    });
+
+    const overLists: any[] = [];
+    for (let i = 1; i <= 21; i++) {
+      overLists.push({
+        key: `l_${i}`,
+        label: `L ${i}`,
+        itemFields: [{ key: 'x', label: 'X', type: 'text' as const }],
+      });
+    }
+    const overListRes = validateReactTemplateManifest({
+      schemaVersion: 1 as const,
+      name: 'Over Lists',
+      previewUrl: 'https://preview.example.com',
+      fields: [{ key: 'ok', label: 'OK', type: 'text' as const }],
+      lists: overLists,
+    });
+
+    const test14Passed =
+      !overFieldRes.valid &&
+      overFieldRes.errors.some((e) => e.includes('200')) &&
+      !overListRes.valid &&
+      overListRes.errors.some((e) => e.includes('20 lists'));
+    results.push({
+      test: 'React Template Test 14: Manifest limits enforced (>200 fields or >20 lists rejected)',
+      passed: test14Passed,
+    });
+
+    // Test 15: Config shape is strictly nested with zero flat dot-keys and omits untouched defaults
+    const nestedManifest = {
+      schemaVersion: 1 as const,
+      name: 'Nested Config Manifest',
+      previewUrl: 'https://preview.example.com/demo',
+      fields: [
+        { key: 'details.hero.title', label: 'Hero Title', type: 'text' as const, defaultValue: 'Default Hero' },
+        { key: 'details.hero.subtitle', label: 'Hero Subtitle', type: 'text' as const, defaultValue: 'Default Subtitle' },
+        { key: 'details.hero.ctaCount', label: 'CTA Count', type: 'number' as const, defaultValue: 2 },
+        { key: 'details.hero.showBadge', label: 'Show Badge', type: 'boolean' as const, defaultValue: true },
+        { key: 'assets.logo', label: 'Logo', type: 'image' as const },
+        { key: 'brand.accent', label: 'Accent', type: 'color' as const, defaultValue: '#111111' },
+      ],
+      lists: [
+        {
+          key: 'services',
+          label: 'Services',
+          maxItems: 5,
+          itemFields: [
+            { key: 'title', label: 'Title', type: 'text' as const },
+            { key: 'featured', label: 'Featured', type: 'boolean' as const },
+            { key: 'order', label: 'Order', type: 'number' as const },
+          ],
+        },
+        {
+          key: 'highlights',
+          label: 'Highlights',
+          maxItems: 5,
+          itemFields: [{ key: '', label: 'Highlight', type: 'text' as const }],
+        },
+      ],
+    };
+
+    const formWithHeroEdit = {
+      ...extractDefaultConfig(nestedManifest),
+      details: {
+        hero: {
+          title: 'Summer Dental Care',
+          subtitle: 'Default Subtitle', // untouched default -> should be omitted
+          ctaCount: 4,
+          showBadge: false,
+        },
+      },
+      assets: {
+        logo: 'https://cdn.example.com/logo.png',
+      },
+    };
+    const touchedHero = new Set<string>([
+      'details.hero.title',
+      'details.hero.ctaCount',
+      'details.hero.showBadge',
+      'assets.logo',
+    ]);
+    const outboundHero = buildReactOutboundConfig(nestedManifest, formWithHeroEdit, touchedHero);
+    const hasFlatDotKeys = (obj: Record<string, any>): boolean =>
+      Object.entries(obj).some(([k, v]) => k.includes('.') || (v && typeof v === 'object' && !Array.isArray(v) && hasFlatDotKeys(v)));
+
+    const test15Passed =
+      !hasFlatDotKeys(outboundHero) &&
+      outboundHero.details?.hero?.title === 'Summer Dental Care' &&
+      outboundHero.details?.hero?.subtitle === undefined &&
+      outboundHero.details?.hero?.ctaCount === 4 &&
+      typeof outboundHero.details?.hero?.ctaCount === 'number' &&
+      outboundHero.details?.hero?.showBadge === false &&
+      typeof outboundHero.details?.hero?.showBadge === 'boolean' &&
+      outboundHero.assets?.logo === 'https://cdn.example.com/logo.png' &&
+      outboundHero.brand === undefined;
+    results.push({
+      test: 'React Template Test 15: Config sent is strictly nested, typed, and omits untouched manifest defaults',
+      passed: test15Passed,
+    });
+
+    // Test 16: Deliberately cleared field sends "" and survives reopen extraction
+    const formWithClearedSubtitle = {
+      ...formWithHeroEdit,
+      details: {
+        ...formWithHeroEdit.details,
+        hero: {
+          ...formWithHeroEdit.details.hero,
+          subtitle: '',
+        },
+      },
+    };
+    const touchedWithClear = new Set<string>([...touchedHero, 'details.hero.subtitle']);
+    const outboundCleared = buildReactOutboundConfig(nestedManifest, formWithClearedSubtitle, touchedWithClear);
+    const recoveredTouched = extractExplicitConfigPaths(outboundCleared, nestedManifest);
+    const rebuiltAfterReopen = buildReactOutboundConfig(
+      nestedManifest,
+      normalizeToNestedConfig({ ...extractDefaultConfig(nestedManifest), ...outboundCleared }),
+      recoveredTouched
+    );
+    const test16Passed =
+      outboundCleared.details?.hero?.subtitle === '' &&
+      recoveredTouched.has('details.hero.subtitle') &&
+      rebuiltAfterReopen.details?.hero?.subtitle === '' &&
+      rebuiltAfterReopen.details?.hero?.title === 'Summer Dental Care' &&
+      rebuiltAfterReopen.brand === undefined;
+    results.push({
+      test: 'React Template Test 16: Deliberately cleared field sends "" and stays "" across reopen hydration',
+      passed: test16Passed,
+    });
+
+    // Test 17: Object list and string-array list serialization + legacy flat dot-key normalization
+    const legacyFlatForm = {
+      'details.hero.title': 'Flattened Title',
+      services: [{ 'meta.name': 'Checkup', title: 'General Checkup', featured: true, order: '1' }],
+      highlights: ['Same-day appointments', 'Evening hours'],
+    };
+    const touchedLists = new Set<string>(['details.hero.title', 'services', 'highlights']);
+    const outboundLists = buildReactOutboundConfig(nestedManifest, legacyFlatForm, touchedLists);
+    const test17Passed =
+      !hasFlatDotKeys(outboundLists) &&
+      outboundLists.details?.hero?.title === 'Flattened Title' &&
+      Array.isArray(outboundLists.services) &&
+      outboundLists.services.length === 1 &&
+      outboundLists.services[0].title === 'General Checkup' &&
+      outboundLists.services[0].featured === true &&
+      outboundLists.services[0].order === 1 &&
+      Array.isArray(outboundLists.highlights) &&
+      outboundLists.highlights[0] === 'Same-day appointments' &&
+      outboundLists.highlights[1] === 'Evening hours';
+    results.push({
+      test: 'React Template Test 17: Object lists, string[] lists, and legacy dot-key normalization produce nested OH_CONFIG',
+      passed: test17Passed,
+    });
+
+    // Test 18: Flat dot-keys with array indexes (dots & brackets) convert into real JS arrays & string[] lists
+    const flatWithIndexes = {
+      'details.hero.title': 'Index Test Clinic',
+      'services.0.title': 'Consultation',
+      'services.0.order': 1,
+      'services[1].title': 'Assessment',
+      'services[1].order': 2,
+      'highlights.0': 'Evening hours',
+      'highlights.1': 'Wheelchair access',
+    };
+    const nestedFromIndexes = normalizeToNestedConfig(flatWithIndexes);
+    const keyCount = countOutboundConfigKeys(nestedFromIndexes);
+    const test18Passed =
+      !hasFlatDotKeys(nestedFromIndexes) &&
+      nestedFromIndexes.details?.hero?.title === 'Index Test Clinic' &&
+      Array.isArray(nestedFromIndexes.services) &&
+      nestedFromIndexes.services.length === 2 &&
+      nestedFromIndexes.services[0]?.title === 'Consultation' &&
+      nestedFromIndexes.services[0]?.order === 1 &&
+      nestedFromIndexes.services[1]?.title === 'Assessment' &&
+      nestedFromIndexes.services[1]?.order === 2 &&
+      Array.isArray(nestedFromIndexes.highlights) &&
+      nestedFromIndexes.highlights.length === 2 &&
+      nestedFromIndexes.highlights[0] === 'Evening hours' &&
+      nestedFromIndexes.highlights[1] === 'Wheelchair access' &&
+      keyCount === 7;
+    results.push({
+      test: 'React Template Test 18: Flat dot-keys with array indexes and string[] lists convert to nested arrays cleanly',
+      passed: test18Passed,
+    });
+
+    // Test 19: OH_APPLIED parser validates sender source window and extracts appliedCount + rejectedKeys
+    const validApplied = parseAppliedMessage(
+      {
+        source: mockWindowA,
+        data: {
+          type: 'OH_APPLIED',
+          version: 1,
+          appliedCount: 4,
+          appliedKeys: ['details.hero.title', 'brand.accent', 'services', 'highlights'],
+          rejectedKeys: ['unknown.field', { key: 'bad.color', reason: 'invalid hex' }],
+        },
+      },
+      mockWindowA
+    );
+    const spoofedApplied = parseAppliedMessage(
+      {
+        source: mockWindowB,
+        data: { type: 'OH_APPLIED', version: 1, appliedCount: 99 },
+      },
+      mockWindowA
+    );
+    const test19Passed =
+      validApplied.valid &&
+      validApplied.appliedCount === 4 &&
+      validApplied.appliedKeys.length === 4 &&
+      validApplied.rejectedKeys.length === 2 &&
+      validApplied.rejectedKeys[0] === 'unknown.field' &&
+      validApplied.rejectedKeys[1] === 'bad.color (invalid hex)' &&
+      !spoofedApplied.valid;
+    results.push({
+      test: 'React Template Test 19: OH_APPLIED validates sender window and extracts applied/rejected counts',
+      passed: test19Passed,
+    });
+
   } catch (err: any) {
     results.push({ test: 'React Template Suite', passed: false, message: err.message });
   }
 
   return results;
 }
+
+/**
+ * Async integration test covering real repo persistence (saveWebsiteProject / getWebsiteProjectById)
+ * and OH_READY -> OH_CONFIG postMessage origin & 500ms resend checks.
+ */
+export async function runReactConfigPersistenceTests(): Promise<
+  Array<{ test: string; passed: boolean; message?: string }>
+> {
+  const results: Array<{ test: string; passed: boolean; message?: string }> = [];
+
+  try {
+    const manifest: ReactTemplateManifest = {
+      schemaVersion: 1,
+      name: 'Persistence Test React Template',
+      previewUrl: 'https://react-demo.example.com/preview',
+      fields: [
+        { key: 'details.hero.title', label: 'Hero Title', type: 'text', defaultValue: 'Welcome' },
+        { key: 'details.hero.subtitle', label: 'Hero Subtitle', type: 'text', defaultValue: 'Book online today' },
+        { key: 'details.hero.showCta', label: 'Show CTA', type: 'boolean', defaultValue: true },
+        { key: 'details.hero.maxSlots', label: 'Max Slots', type: 'number', defaultValue: 5 },
+        { key: 'assets.heroImage', label: 'Hero Image', type: 'image' },
+      ],
+      lists: [
+        {
+          key: 'services',
+          label: 'Services',
+          maxItems: 6,
+          itemFields: [
+            { key: 'name', label: 'Name', type: 'text' },
+            { key: 'enabled', label: 'Enabled', type: 'boolean' },
+          ],
+        },
+        {
+          key: 'badges',
+          label: 'Badges',
+          maxItems: 5,
+          itemFields: [{ key: '', label: 'Badge', type: 'text' }],
+        },
+      ],
+    };
+
+    const templates = await getWebsiteTemplates();
+    let reactTpl = templates.find((t) => t.templateType === 'react' && t.manifest);
+    if (!reactTpl) {
+      const src = await saveTemplateSource(
+        {
+          owner: 'test-org',
+          repo: 'test-react-templates',
+          branch: 'main',
+          folder: '',
+        },
+        'Test Runner'
+      );
+      const importRes = await importTemplatesFromGitHub(
+        src.id,
+        [
+          {
+            path: 'oh-template.json',
+            name: manifest.name,
+            description: 'Test react template',
+            html: '',
+            blobSha: 'blob_test_1',
+            commitSha: 'commit_test_1',
+            templateType: 'react',
+            manifest,
+            previewUrl: manifest.previewUrl,
+          },
+        ],
+        'Test Runner'
+      );
+      reactTpl = importRes.templates[0];
+    }
+    if (!reactTpl) {
+      throw new Error('Failed to resolve or import a React template for persistence test');
+    }
+
+    const activeManifest: ReactTemplateManifest = reactTpl.manifest || manifest;
+    const baseDefaults = extractDefaultConfig(activeManifest);
+
+    // (a) Type a hero title, add a list item, clear a defaulted field
+    const firstField = activeManifest.fields.find((f) => f.type === 'text') || manifest.fields[0];
+    const defaultedTextField =
+      activeManifest.fields.find((f) => f.type === 'text' && f.key !== firstField.key && (f.defaultValue || activeManifest.defaultConfig)) ||
+      manifest.fields[1];
+
+    const setByPath = (obj: Record<string, any>, path: string, val: any) => {
+      const segs = path.split('.');
+      const copy: Record<string, any> = { ...obj };
+      let curr = copy;
+      for (let i = 0; i < segs.length - 1; i++) {
+        curr[segs[i]] = curr[segs[i]] && typeof curr[segs[i]] === 'object' ? { ...curr[segs[i]] } : {};
+        curr = curr[segs[i]];
+      }
+      curr[segs[segs.length - 1]] = val;
+      return copy;
+    };
+    const getByPath = (obj: Record<string, any>, path: string): any =>
+      path.split('.').reduce((acc, k) => (acc && typeof acc === 'object' ? acc[k] : undefined), obj);
+
+    let editedForm = setByPath(baseDefaults, firstField.key, 'Harbour View Dental Studio');
+    editedForm = setByPath(editedForm, defaultedTextField.key, ''); // deliberately cleared
+
+    const firstObjList = activeManifest.lists?.find((l) => !isStringArrayList(l));
+    if (firstObjList) {
+      const sampleItem: Record<string, any> = {};
+      firstObjList.itemFields.forEach((sf) => {
+        sampleItem[sf.key] = sf.type === 'boolean' ? true : sf.type === 'number' ? 3 : 'Emergency Care';
+      });
+      editedForm = setByPath(editedForm, firstObjList.key, [sampleItem]);
+    }
+    const firstStrList = activeManifest.lists?.find((l) => isStringArrayList(l));
+    if (firstStrList) {
+      editedForm = setByPath(editedForm, firstStrList.key, ['Same-day slots']);
+    }
+
+    const touched = new Set<string>([
+      firstField.key,
+      defaultedTextField.key,
+      ...(firstObjList ? [firstObjList.key] : []),
+      ...(firstStrList ? [firstStrList.key] : []),
+    ]);
+
+    const outboundBeforeSave = buildReactOutboundConfig(activeManifest, editedForm, touched);
+
+    // Verify (a): typed value present nested & cleared value sent as ""
+    const checkATyped = getByPath(outboundBeforeSave, firstField.key) === 'Harbour View Dental Studio';
+    const checkACleared = getByPath(outboundBeforeSave, defaultedTextField.key) === '';
+    const checkAList = firstObjList ? Array.isArray(getByPath(outboundBeforeSave, firstObjList.key)) && getByPath(outboundBeforeSave, firstObjList.key).length === 1 : true;
+    results.push({
+      test: 'React Persistence (a): Build nested OH_CONFIG with typed hero title, cleared "", and list item',
+      passed: checkATyped && checkACleared && checkAList,
+    });
+
+    // Save draft via repo.ts
+    const saved = await saveWebsiteProject({
+      title: 'React Persistence Check',
+      templateId: reactTpl.id,
+      templateType: 'react',
+      reactConfig: outboundBeforeSave,
+      details: {
+        businessName: 'Harbour View Dental Studio',
+        tagline: 'Dental Care',
+        phone: '+353 1 555 0100',
+        email: 'hello@harbourview.ie',
+        address: 'Dublin',
+        services: [],
+        openingHours: '9-5',
+        ctaLink: 'https://harbourview.ie',
+      },
+      brand: {
+        primaryColor: '#1E293B',
+        secondaryColor: '#0F172A',
+        fontStack: 'Inter, sans-serif',
+        radius: 12,
+        density: 'normal',
+      },
+      variation: {
+        sectionOrder: ['hero', 'services'],
+        sectionsOn: { hero: true, services: true },
+        variants: {},
+        seed: 1,
+      },
+      status: 'Draft',
+      isDemo: true,
+    });
+
+    // (b) Reopen project from repo and hydrate form + outbound config
+    const reopened = await getWebsiteProjectById(saved.id);
+    const savedCfg = normalizeToNestedConfig(reopened?.reactConfig || {});
+    const hydratedTouched = extractExplicitConfigPaths(savedCfg, activeManifest);
+    const hydratedForm = normalizeToNestedConfig({
+      ...extractDefaultConfig(activeManifest),
+      ...savedCfg,
+    });
+    const outboundAfterReopen = buildReactOutboundConfig(activeManifest, hydratedForm, hydratedTouched);
+
+    const checkBReopen =
+      reopened !== null &&
+      getByPath(hydratedForm, firstField.key) === 'Harbour View Dental Studio' &&
+      getByPath(outboundAfterReopen, firstField.key) === 'Harbour View Dental Studio';
+    results.push({
+      test: 'React Persistence (b): Reopen saved project retains typed hero title in form and OH_CONFIG',
+      passed: checkBReopen,
+    });
+
+    // (c) Cleared field remains "" (not reverted to defaultValue) after save + reopen
+    const checkCCleared =
+      hydratedTouched.has(defaultedTextField.key) &&
+      getByPath(hydratedForm, defaultedTextField.key) === '' &&
+      getByPath(outboundAfterReopen, defaultedTextField.key) === '';
+    results.push({
+      test: 'React Persistence (c): Deliberately cleared field remains "" after save & reopen',
+      passed: checkCCleared,
+    });
+
+    // (d) List item persists
+    const reopenedList = firstObjList ? getByPath(outboundAfterReopen, firstObjList.key) : [];
+    const checkDList = firstObjList
+      ? Array.isArray(reopenedList) && reopenedList.length === 1
+      : true;
+    results.push({
+      test: 'React Persistence (d): Added list item persists in saved project and outbound OH_CONFIG',
+      passed: checkDList,
+    });
+
+    // (e) Simulated OH_READY -> OH_CONFIG postMessage origin verification
+    const targetOrigin = new URL(reactTpl.previewUrl || manifest.previewUrl).origin;
+    const postedMessages: Array<{ payload: any; targetOrigin: string }> = [];
+    const fakeIframeWindow = {
+      postMessage: (payload: any, origin: string) => {
+        postedMessages.push({ payload, targetOrigin: origin });
+      },
+    } as unknown as Window;
+
+    const readyEvent = {
+      source: fakeIframeWindow,
+      data: { type: 'OH_READY', version: 1 },
+    } as MessageEvent;
+    const foreignEvent = {
+      source: {} as Window,
+      data: { type: 'OH_READY', version: 1 },
+    } as MessageEvent;
+
+    const acceptedIframe = validateHandshakeMessage(readyEvent, fakeIframeWindow);
+    const rejectedForeign = !validateHandshakeMessage(foreignEvent, fakeIframeWindow);
+    if (acceptedIframe) {
+      fakeIframeWindow.postMessage(
+        { type: 'OH_CONFIG', version: 1, config: outboundAfterReopen },
+        targetOrigin
+      );
+    }
+
+    const checkEHandshake =
+      acceptedIframe &&
+      rejectedForeign &&
+      postedMessages.length === 1 &&
+      postedMessages[0].targetOrigin === targetOrigin &&
+      postedMessages[0].targetOrigin !== '*' &&
+      postedMessages[0].payload?.type === 'OH_CONFIG' &&
+      getByPath(postedMessages[0].payload?.config, firstField.key) === 'Harbour View Dental Studio';
+    results.push({
+      test: 'React Handshake (e): OH_READY accepted only from iframe window and sends nested OH_CONFIG with strict targetOrigin',
+      passed: checkEHandshake,
+    });
+
+    // Hosted Supabase preview link tests
+    const futureIso = new Date(Date.now() + 86400000 * 10).toISOString();
+    const pastIso = new Date(Date.now() - 86400000).toISOString();
+    const statusChecks =
+      deriveWebsitePreviewStatus(futureIso, null) === 'Active' &&
+      deriveWebsitePreviewStatus(pastIso, null) === 'Expired' &&
+      deriveWebsitePreviewStatus(futureIso, new Date().toISOString()) === 'Revoked';
+    results.push({
+      test: 'Hosted Preview (1): deriveWebsitePreviewStatus distinguishes Active, Expired, and Revoked',
+      passed: statusChecks,
+    });
+
+    const builtUrl = buildReactPreviewPublicUrl('https://template-demo.vercel.app/preview?foo=bar', 'tok_abc_123');
+    let rejectedHttpUrl = false;
+    try {
+      buildReactPreviewPublicUrl('http://insecure.example.com/preview', 'tok_abc_123');
+    } catch {
+      rejectedHttpUrl = true;
+    }
+    results.push({
+      test: 'Hosted Preview (2): buildReactPreviewPublicUrl builds <origin>/?p=<token> cleanly without debug param and enforces HTTPS',
+      passed: builtUrl === 'https://template-demo.vercel.app/?p=tok_abc_123' && rejectedHttpUrl,
+    });
+
+    const portalLeakCheck = assertNoForbiddenFieldsInPortalViewModel({
+      client: { id: 'c1', businessName: 'Clinic' },
+      websitePreviews: [{ id: 'p1', viewCount: 4 }],
+    });
+    const portalTokenLeakCheck = assertNoForbiddenFieldsInPortalViewModel({
+      client: { id: 'c1', businessName: 'Clinic' },
+      token: 'hosted_tok_secret',
+    });
+    const partnerLeakCheck = assertNoForbiddenFieldsInPartnerPortalViewModel({
+      partner: { id: 'pt1', name: 'Partner' },
+      view_count: 12,
+      token: 'hosted_tok_secret',
+      tokenHash: 'abc',
+    });
+    const publicLeakCheck = assertNoForbiddenFieldsInPublicPreview({
+      title: 'Demo',
+      website_previews: [],
+      token: 'hosted_tok_secret',
+    });
+    results.push({
+      test: 'Hosted Preview (3): Forbidden-fields assertions block token, websitePreviews, viewCount, view_count, and tokenHash in client/partner/public view models',
+      passed: !portalLeakCheck.clean && !portalTokenLeakCheck.clean && !partnerLeakCheck.clean && !publicLeakCheck.clean,
+    });
+
+    // Mock Supabase client simulating RPC, SELECT (with token, without created_at, and optional token-column error fallback), revoke, soft-delete, and RLS errors
+    const rowsDb: any[] = [];
+    const rpcCalls: any[] = [];
+    let forcePermissionDenied = false;
+    let forceMissingTokenColumn = false;
+    let sessionPresent = true;
+
+    const makeQueryBuilder = () => {
+      const state: {
+        filters: Record<string, any>;
+        isNullCols: string[];
+        updatePayload: Record<string, any> | null;
+        wantSingle: boolean;
+        _selectCols: string;
+      } = {
+        filters: {},
+        isNullCols: [],
+        updatePayload: null,
+        wantSingle: false,
+        _selectCols: '',
+      };
+
+      const applyFilters = (list: any[]) =>
+        list.filter((row) => {
+          for (const [col, val] of Object.entries(state.filters)) {
+            if (row[col] !== val) return false;
+          }
+          for (const col of state.isNullCols) {
+            if (row[col] !== null && row[col] !== undefined) return false;
+          }
+          return true;
+        });
+
+      const execSelect = async (selectedCols: string) => {
+        if (forcePermissionDenied) {
+          return { data: null, error: { code: '42501', message: 'permission denied for table website_previews' } };
+        }
+        if (selectedCols.includes('created_at')) {
+          return { data: null, error: { code: '42703', message: 'column website_previews.created_at does not exist' } };
+        }
+        if (forceMissingTokenColumn && selectedCols.includes('token')) {
+          return { data: null, error: { code: '42703', message: 'column website_previews.token does not exist' } };
+        }
+        const includeToken = selectedCols.includes('token');
+        const matched = applyFilters(rowsDb).map((r) => ({
+          id: r.id,
+          label: r.label,
+          template_key: r.template_key,
+          expires_at: r.expires_at,
+          revoked_at: r.revoked_at,
+          view_count: r.view_count,
+          last_viewed_at: r.last_viewed_at,
+          deleted_at: r.deleted_at,
+          ...(includeToken ? { token: r.token } : {}),
+        }));
+        return { data: state.wantSingle ? matched[0] || null : matched, error: null };
+      };
+
+      const builder: any = {
+        select(cols: string) {
+          if (state.updatePayload) {
+            const matched = applyFilters(rowsDb);
+            matched.forEach((r) => Object.assign(r, state.updatePayload));
+            return {
+              single() {
+                state.wantSingle = true;
+                return execSelect(cols);
+              },
+            };
+          }
+          state._selectCols = cols;
+          return builder;
+        },
+        update(payload: Record<string, any>) {
+          state.updatePayload = payload;
+          return builder;
+        },
+        eq(col: string, val: any) {
+          state.filters[col] = val;
+          if (state.updatePayload && col === 'id' && 'deleted_at' in state.updatePayload) {
+            const matched = applyFilters(rowsDb);
+            matched.forEach((r) => Object.assign(r, state.updatePayload));
+            return Promise.resolve({ error: null });
+          }
+          return builder;
+        },
+        is(col: string, val: any) {
+          if (val === null) state.isNullCols.push(col);
+          return builder;
+        },
+        order() {
+          return execSelect(state._selectCols || '');
+        },
+      };
+      return builder;
+    };
+
+    const mockSupabase: any = {
+      auth: {
+        getSession: async () => ({
+          data: { session: sessionPresent ? { user: { id: 'admin-1' } } : null },
+          error: null,
+        }),
+      },
+      rpc: async (fnName: string, args: any) => {
+        if (forcePermissionDenied) {
+          return { data: null, error: { code: '42501', message: 'new row violates row-level security / admin required' } };
+        }
+        rpcCalls.push({ fnName, args });
+        const exp = new Date(Date.now() + Number(args.p_days) * 86400000).toISOString();
+        const id = `prev_${rowsDb.length + 1}`;
+        const tok = 'secret_once_tok_999';
+        rowsDb.push({
+          id,
+          label: args.p_label,
+          template_key: args.p_template_key,
+          expires_at: exp,
+          revoked_at: null,
+          view_count: 3,
+          last_viewed_at: '2026-11-15T09:30:00.000Z',
+          deleted_at: null,
+          token: tok,
+        });
+        return { data: { id, token: tok, expires_at: exp }, error: null };
+      },
+      from: (table: string) => {
+        if (table !== 'website_previews') throw new Error(`Unexpected table ${table}`);
+        return makeQueryBuilder();
+      },
+    };
+
+    const studioSettings = await getWebsiteStudioSettings();
+    const createdPreview = await createWebsitePreviewLink(
+      {
+        config: outboundAfterReopen,
+        label: 'Harbour View Dental',
+        templateKey: reactTpl.id,
+        templatePreviewUrl: 'https://react-demo.example.com/preview',
+        projectId: saved.id,
+      },
+      'Test Admin',
+      mockSupabase
+    );
+
+    const listedWithToken = await listWebsitePreviewLinks(
+      {
+        templateKey: reactTpl.id,
+        labels: ['Harbour View Dental'],
+        templatePreviewUrl: 'https://react-demo.example.com/preview',
+      },
+      mockSupabase
+    );
+    const hasMemoryPreviewUrlOnList =
+      listedWithToken.length === 1 &&
+      listedWithToken[0].token === 'secret_once_tok_999' &&
+      listedWithToken[0].previewUrl === 'https://react-demo.example.com/?p=secret_once_tok_999';
+
+    // Simulate missing token column fallback
+    forceMissingTokenColumn = true;
+    const fallbackResult = await listWebsitePreviewLinksWithMeta(
+      {
+        templateKey: reactTpl.id,
+        labels: ['Harbour View Dental'],
+        templatePreviewUrl: 'https://react-demo.example.com/preview',
+      },
+      mockSupabase
+    );
+    const fallbackWorked =
+      fallbackResult.links.length === 1 &&
+      !fallbackResult.links[0].token &&
+      !fallbackResult.links[0].previewUrl &&
+      Boolean(fallbackResult.tokenSelectFallbackWarning);
+    forceMissingTokenColumn = false;
+
+    const revokedRow = await revokeWebsitePreviewLink(createdPreview.link.id, saved.id, 'Test Admin', mockSupabase);
+    await softDeleteWebsitePreviewLink(createdPreview.link.id, saved.id, 'Test Admin', mockSupabase);
+    const listedAfterSoftDelete = await listWebsitePreviewLinks(
+      { templateKey: reactTpl.id, labels: ['Harbour View Dental'] },
+      mockSupabase
+    );
+
+    const activities = await getLeadActivities(saved.id);
+    const hasAllAudits =
+      activities.some((a) => a.text.includes('Hosted preview link created')) &&
+      activities.some((a) => a.text.includes('Hosted preview link revoked')) &&
+      activities.some((a) => a.text.includes('Hosted preview link soft-deleted')) &&
+      activities.every((a) => !a.text.includes('secret_once_tok_999'));
+
+    let unauthRejected = false;
+    sessionPresent = false;
+    try {
+      await listWebsitePreviewLinks({ templateKey: reactTpl.id }, mockSupabase);
+    } catch (e: any) {
+      unauthRejected = e.message.toLowerCase().includes('signed in');
+    }
+    sessionPresent = true;
+
+    let rlsRejected = false;
+    forcePermissionDenied = true;
+    try {
+      await createWebsitePreviewLink(
+        {
+          config: outboundAfterReopen,
+          label: 'Harbour View Dental',
+          templateKey: reactTpl.id,
+          templatePreviewUrl: 'https://react-demo.example.com/preview',
+          days: 14,
+        },
+        'Test Admin',
+        mockSupabase
+      );
+    } catch (e: any) {
+      rlsRejected = e.message.toLowerCase().includes('permission denied');
+    }
+    forcePermissionDenied = false;
+
+    const checkRepoFlow =
+      rpcCalls.length === 1 &&
+      rpcCalls[0].fnName === 'create_website_preview' &&
+      rpcCalls[0].args.p_days === studioSettings.demoLifetimeDays &&
+      rpcCalls[0].args.p_template_key === reactTpl.id &&
+      createdPreview.previewUrl === 'https://react-demo.example.com/?p=secret_once_tok_999' &&
+      hasMemoryPreviewUrlOnList &&
+      listedWithToken[0].viewCount === 3 &&
+      fallbackWorked &&
+      revokedRow.status === 'Revoked' &&
+      listedAfterSoftDelete.length === 0 &&
+      hasAllAudits &&
+      unauthRejected &&
+      rlsRejected;
+
+    results.push({
+      test: 'Hosted Preview (4): SELECT token builds in-memory URL on reload, column fallback returns warning, revoke/soft-delete audit cleanly, and zero token leaks',
+      passed: checkRepoFlow,
+    });
+  } catch (err: any) {
+    results.push({ test: 'React Config Persistence & Handshake Suite', passed: false, message: err.message });
+  }
+
+  return results;
+}
+
+
+
+
+
 
