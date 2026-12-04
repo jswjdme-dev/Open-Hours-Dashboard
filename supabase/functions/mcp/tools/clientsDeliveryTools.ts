@@ -5,12 +5,12 @@ import type {
   Project,
   Request as ClientRequest,
   Ticket,
-} from '../../../../src/types/index.ts';
+} from '../_shared/types.ts';
 import {
   checkRestrictedFileName,
   CLINIC_ONBOARDING_REQUESTS_TEMPLATE,
   computeBallInCourt,
-} from '../../../../src/lib/logic.ts';
+} from '../_shared/logic.ts';
 import type { McpToolDefinition } from '../types.ts';
 import {
   ADMIN_AM_ROLES,
