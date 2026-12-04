@@ -1,19 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
-  ArrowLeft,
-  Building,
   CheckCircle2,
   Clock,
   AlertTriangle,
   FileText,
   Upload,
   Calendar,
-  LifeBuoy,
   Send,
   ExternalLink,
   MessageSquare,
   ShieldAlert,
-  HelpCircle,
   TrendingUp,
   X,
   Plus,
@@ -23,19 +19,14 @@ import {
   ChevronRight,
   Download,
   Info,
-  LogOut,
   Monitor,
   Tablet,
   Smartphone,
   ThumbsUp,
-  Sparkles,
   QrCode,
   ShieldCheck,
   Calculator,
   Gauge,
-  Copy,
-  Share2,
-  Mail,
   RotateCcw,
 } from 'lucide-react';
 import {
@@ -66,9 +57,9 @@ import {
   requestChangesCustomVersion,
   dismissClientWelcomeMoment,
   updateClientGoogleReviewLink,
+  markWelcomeSeen,
 } from '../data/repo.ts';
 import { GoogleReviewQrModal } from '../components/clients/GoogleReviewQrModal.tsx';
-import { LogoMark } from '../components/common/LogoMark.tsx';
 import {
   PortalTheme,
   getThemeForClient,
@@ -83,6 +74,12 @@ import {
   RevealStatusPill,
 } from '../components/preview/RevealSequenceOverlay.tsx';
 import { BoardExplainer } from '../components/referral/BoardExplainer.tsx';
+import { PortalWelcomeFlow } from '../components/portal/PortalWelcomeFlow.tsx';
+import { PortalShell } from '../components/portal/PortalShell.tsx';
+import { PortalHomeTab } from '../components/portal/PortalHomeTab.tsx';
+import { PortalCard, PortalHomeSkeleton } from '../components/portal/ui/index.ts';
+import { PortalTabId } from '../config/portalShell.ts';
+import { mergePortalWelcomeFlowConfig } from '../config/portalWelcomeFlow.ts';
 
 interface ClientPortalPreviewProps {
   clientId: string;
@@ -90,7 +87,7 @@ interface ClientPortalPreviewProps {
   isPreview?: boolean;
 }
 
-type PortalTab = 'home' | 'progress' | 'actions' | 'reports' | 'files_support';
+type PortalTab = PortalTabId;
 
 // Allowed file types for attachments
 const ALLOWED_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.docx', '.xlsx'];
@@ -105,6 +102,7 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
   const { isSupabaseAuth, signOut } = useAuth();
   const [data, setData] = useState<ClientPortalViewModel | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<PortalTab>('home');
   const [theme, setTheme] = useState<PortalTheme>(DEFAULT_OPEN_HOURS_THEME);
 
@@ -163,9 +161,26 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
   // Referral Programme Copy Feedback
   const [copiedReferralLink, setCopiedReferralLink] = useState<boolean>(false);
   const [showExplainerModal, setShowExplainerModal] = useState<boolean>(false);
+  const referralBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!showExplainerModal || typeof window === 'undefined') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowExplainerModal(false);
+        referralBtnRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showExplainerModal]);
 
   // Portal Reveal Sequence State
   const [showPortalReveal, setShowPortalReveal] = useState<boolean>(false);
+
+  // Full-screen 5-step Portal Welcome Flow State
+  const [showWelcomeFlow, setShowWelcomeFlow] = useState<boolean>(false);
+  const welcomeCheckedClientRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!clientId) return;
@@ -261,37 +276,79 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
 
   const loadPortalData = async () => {
     setLoading(true);
-    const [vm, rawClient] = await Promise.all([
-      getClientPortalViewModel(clientId),
-      getClientById(clientId),
-    ]);
-    setData(vm);
-    if (vm?.websiteDemo) {
-      try {
-        const seen = localStorage.getItem(`openhours_reveal_seen_portal_${clientId}_${vm.websiteDemo.id}`);
-        if (seen !== 'true') {
-          setShowPortalReveal(true);
-        }
-      } catch {
-        // Safe fallback
+    setLoadError(null);
+    try {
+      const [vm, rawClient] = await Promise.all([
+        getClientPortalViewModel(clientId),
+        getClientById(clientId),
+      ]);
+      if (!vm) {
+        setData(null);
+        setLoadError('We could not find this client portal right now.');
+        return;
       }
-    }
-    if (rawClient?.sourcePartnerId) {
-      const partner = await getPartnerById(rawClient.sourcePartnerId);
-      if (partner) {
-        setTheme(getThemeForClient(rawClient, partner));
+      setData(vm);
+      if (welcomeCheckedClientRef.current !== clientId) {
+        welcomeCheckedClientRef.current = clientId;
+        const wfConfig = mergePortalWelcomeFlowConfig(vm.welcomeFlow);
+        const hasEnabledStep = wfConfig.enabled && wfConfig.steps.some((s) => s.enabled);
+        if (hasEnabledStep && !vm.portal?.welcomeSeenAt) {
+          setShowWelcomeFlow(true);
+        }
+      }
+      if (vm.websiteDemo) {
+        try {
+          const seen = localStorage.getItem(`openhours_reveal_seen_portal_${clientId}_${vm.websiteDemo.id}`);
+          if (seen !== 'true') {
+            setShowPortalReveal(true);
+          }
+        } catch {
+          // Safe fallback
+        }
+      }
+      if (rawClient?.sourcePartnerId) {
+        const partner = await getPartnerById(rawClient.sourcePartnerId);
+        if (partner) {
+          setTheme(getThemeForClient(rawClient, partner));
+        } else {
+          setTheme(DEFAULT_OPEN_HOURS_THEME);
+        }
       } else {
         setTheme(DEFAULT_OPEN_HOURS_THEME);
       }
-    } else {
-      setTheme(DEFAULT_OPEN_HOURS_THEME);
+    } catch (err: any) {
+      setData(null);
+      setLoadError(err?.message || 'Unable to load your portal right now. Please try again.');
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
   };
 
   useEffect(() => {
     loadPortalData();
   }, [clientId]);
+
+  const handleCompleteWelcomeFlow = async (targetTab: PortalTab = 'home') => {
+    setShowWelcomeFlow(false);
+    setActiveTab(targetTab);
+    try {
+      const actor = isPreview ? 'client (preview)' : 'client';
+      const seenAt = await markWelcomeSeen(clientId, actor);
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              portal: {
+                ...prev.portal,
+                welcomeSeenAt: seenAt,
+              },
+            }
+          : prev
+      );
+    } catch {
+      // safe fallback
+    }
+  };
 
   // File selection & validation
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -427,33 +484,17 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
     }
   };
 
-  if (loading || !data) {
-    return (
-      <div className="min-h-screen bg-[#FAFAFA] flex items-center justify-center p-6">
-        <div className="flex flex-col items-center gap-3">
-          <div className="w-8 h-8 rounded-full border-2 border-[var(--accent)] border-t-transparent animate-spin" />
-          <span className="text-xs font-semibold text-[#6B6B6B]">
-            Opening client portal...
-          </span>
-        </div>
-      </div>
-    );
-  }
-
-  const {
-    client,
-    rightNow,
-    visibleStages,
-    attentionItems,
-    latestPublishedReport,
-    publishedReports,
-    sixMonthTrend,
-    liveReport,
-    requests,
-    files,
-    meetings,
-    tickets,
-  } = data;
+  const client = data?.client ?? null;
+  const visibleStages = data?.visibleStages || [];
+  const attentionItems = data?.attentionItems || [];
+  const latestPublishedReport = data?.latestPublishedReport || null;
+  const publishedReports = data?.publishedReports || [];
+  const sixMonthTrend = data?.sixMonthTrend || [];
+  const liveReport = data?.liveReport || null;
+  const requests = data?.requests || [];
+  const files = data?.files || [];
+  const meetings = data?.meetings || [];
+  const tickets = data?.tickets || [];
 
   // Comparison % for published reports
   const prevReport = publishedReports[1] || null;
@@ -479,944 +520,141 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
 
   // Tab visibility: If all features in tab are off, the tab disappears (HOME always stays; max 5 tabs)
   const isProgressVisible = Boolean(
-    (data.visibleStages && data.visibleStages.length > 0) ||
-    data.websiteDemo ||
-    (data.assignedTeam && data.assignedTeam.length > 0) ||
-    (data.rightNow && data.rightNow.expectedLaunchDate)
+    data &&
+      ((data.visibleStages && data.visibleStages.length > 0) ||
+        data.websiteDemo ||
+        (data.assignedTeam && data.assignedTeam.length > 0) ||
+        (data.rightNow && data.rightNow.expectedLaunchDate))
   );
 
   const isActionsVisible = Boolean(
-    (data.requests && data.requests.length > 0) ||
-    (data.attentionItems && data.attentionItems.length > 0)
+    data &&
+      ((data.requests && data.requests.length > 0) ||
+        (data.attentionItems && data.attentionItems.length > 0))
   );
 
   const isReportsVisible = Boolean(
-    data.latestPublishedReport ||
-    (data.publishedReports && data.publishedReports.length > 0) ||
-    (data.weeklySnapshots && data.weeklySnapshots.length > 0) ||
-    (data.sixMonthTrend && data.sixMonthTrend.length > 0) ||
-    data.liveReport ||
-    data.client.roiEstimatorEnabled
+    data &&
+      (data.latestPublishedReport ||
+        (data.publishedReports && data.publishedReports.length > 0) ||
+        (data.weeklySnapshots && data.weeklySnapshots.length > 0) ||
+        (data.sixMonthTrend && data.sixMonthTrend.length > 0) ||
+        data.liveReport ||
+        data.client.roiEstimatorEnabled)
   );
 
   const isFilesSupportVisible = Boolean(
-    (data.files && data.files.length > 0) ||
-    (data.meetings && data.meetings.length > 0) ||
-    (data.tickets && data.tickets.length > 0) ||
-    data.bookingLink ||
-    data.client.googleReviewLink ||
-    data.securityBasics.httpsEnabled.verified ||
-    data.securityBasics.privacyPolicyAdded.verified ||
-    data.securityBasics.cookieNoticeAdded.verified ||
-    data.securityBasics.contactFormTested.verified
+    data &&
+      ((data.files && data.files.length > 0) ||
+        (data.meetings && data.meetings.length > 0) ||
+        (data.tickets && data.tickets.length > 0) ||
+        data.bookingLink ||
+        data.client.googleReviewLink ||
+        data.securityBasics.httpsEnabled.verified ||
+        data.securityBasics.privacyPolicyAdded.verified ||
+        data.securityBasics.cookieNoticeAdded.verified ||
+        data.securityBasics.contactFormTested.verified)
   );
+
+  const locationLine = client
+    ? [client.specialty, [client.city, client.country].filter(Boolean).join(', ')]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined;
 
   return (
     <PortalThemeProvider theme={theme}>
-      <div className="min-h-screen bg-[#F3F4F6] text-[#111827] font-sans antialiased flex flex-col" style={{ "--accent": theme.accentColor || "#1F5FA8" } as React.CSSProperties}>
-        {/* 1. STICKY TOP PREVIEW BANNER (Admin preview only) */}
-        {isPreview && (
-          <aside
-            aria-label="Admin preview status"
-            className="sticky top-0 z-50 bg-[#111111] text-white px-4 py-2 flex items-center justify-between text-xs border-b border-black/10"
-          >
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-[#D92D50] animate-pulse" />
-              <span className="font-semibold">
-                Previewing as <span className="text-white underline">{client.businessName}</span>
-              </span>
-              <span className="text-[11px] text-gray-400 hidden sm:inline">
-                · Read-only preview with simulated client responses
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={onExitPreview}
-              className="px-3 py-1 rounded-[8px] bg-[var(--accent)] hover:opacity-90 text-white text-[11px] font-semibold transition-colors cursor-pointer flex items-center gap-1.5 shadow-2xs"
+      <PortalShell
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        visibleTabs={{
+          home: true,
+          progress: isProgressVisible,
+          actions: isActionsVisible,
+          reports: isReportsVisible,
+          files_support: isFilesSupportVisible,
+        }}
+        attentionCount={attentionItems.length}
+        businessName={client?.businessName || 'Client Portal'}
+        ownerName={client?.ownerName}
+        locationLine={locationLine}
+        theme={theme}
+        isPreview={isPreview}
+        isSupabaseAuth={isSupabaseAuth}
+        onReplayWelcome={() => setShowWelcomeFlow(true)}
+        onExitPreview={onExitPreview}
+        onSignOut={signOut}
+        disableTabAnimation={loading || Boolean(loadError) || !data}
+      >
+        {loading ? (
+          <PortalHomeSkeleton />
+        ) : loadError || !data ? (
+          <PortalCard padding="spacious" className="text-center space-y-4">
+            <div
+              className="w-12 h-12 rounded-2xl border mx-auto flex items-center justify-center text-[var(--status-danger)]"
+              style={{
+                backgroundColor: 'var(--status-danger-bg)',
+                borderColor: 'var(--status-danger-border)',
+              }}
             >
-              <ArrowLeft size={12} />
-              <span>Exit Preview</span>
-            </button>
-          </aside>
-        )}
-
-        {/* 2. STICKY TOP BRAND BAR */}
-        <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-[#E5E7EB] px-6 py-3.5 flex items-center justify-between">
-          {/* Left: Client Business Name */}
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-[#F8F7F7] border border-[#E5E7EB] flex items-center justify-center font-bold text-xs text-[#111111]">
-              <Building size={15} />
+              <AlertTriangle size={20} aria-hidden="true" />
+            </div>
+            <div className="space-y-1.5 max-w-md mx-auto">
+              <h1
+                className="font-semibold text-[var(--text-primary)]"
+                style={{ fontSize: 'var(--oh-type-title)' }}
+              >
+                Unable to load your portal
+              </h1>
+              <p
+                className="text-[var(--text-secondary)]"
+                style={{ fontSize: 'var(--oh-type-body)' }}
+              >
+                {loadError || 'We could not load your portal information right now.'}
+              </p>
             </div>
             <div>
-              <div className="font-bold text-sm text-[#111111] leading-tight">
-                {client.businessName}
-              </div>
-              <div className="text-[10px] text-[#A8A5A5] font-medium">
-                {client.specialty} · {client.city}, {client.country}
-              </div>
-            </div>
-          </div>
-
-          {/* Center: Open Hours Wordmark or Partner Brand Logo/Name */}
-          <div className="hidden md:flex items-center gap-2 select-none">
-            {theme.isBranded && theme.logoUrl ? (
-              <img
-                src={theme.logoUrl}
-                alt={theme.brandName}
-                className="h-7 max-w-[120px] object-contain rounded"
-              />
-            ) : (
-              <div
-                className="w-5 h-5 rounded-full flex items-center justify-center text-white"
-                style={{ backgroundColor: theme.accentColor }}
-              >
-                <LogoMark size={10} />
-              </div>
-            )}
-            <span className="font-bold text-xs text-[#111111] tracking-tight">
-              {theme.brandName}
-            </span>
-          </div>
-
-          {/* Right: Need help? link + Sign Out button */}
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setActiveTab('files_support')}
-              className="text-xs font-semibold text-[#6B6B6B] hover:text-[var(--accent)] transition-colors cursor-pointer flex items-center gap-1"
-            >
-              <HelpCircle size={14} />
-              <span>Need help?</span>
-            </button>
-
-            {isSupabaseAuth && (
               <button
                 type="button"
-                onClick={() => signOut()}
-                className="h-[32px] px-3 rounded-[8px] bg-white border border-[#D0D5DD] hover:bg-[#F2F4F7] text-[#344054] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
-                title="Sign out of client portal"
+                onClick={loadPortalData}
+                className="console-btn-primary inline-flex items-center gap-2"
               >
-                <LogOut size={12} className="text-[#6B7280]" />
-                <span>Sign Out</span>
+                <RotateCcw size={14} aria-hidden="true" />
+                <span>Try again</span>
               </button>
-            )}
-          </div>
-        </header>
-
-      {/* 3. TOP NAVIGATION (MAX 5 TABS - HIDE IF ALL FEATURES IN TAB ARE OFF) */}
-      <nav
-        aria-label="Client portal primary navigation"
-        className="bg-white border-b border-[#E5E7EB] px-6 flex items-center justify-center sm:justify-start gap-1 sm:gap-2 overflow-x-auto"
-      >
-        <button
-          type="button"
-          onClick={() => setActiveTab('home')}
-          className={`py-3 px-3.5 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-            activeTab === 'home'
-              ? 'border-[var(--accent)] text-[var(--accent)] font-semibold'
-              : 'border-transparent text-[#6B7280] hover:text-[#111827]'
-          }`}
-        >
-          Home
-        </button>
-
-        {isProgressVisible && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('progress')}
-            className={`py-3 px-3.5 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'progress'
-                ? 'border-[var(--accent)] text-[var(--accent)] font-semibold'
-                : 'border-transparent text-[#6B7280] hover:text-[#111827]'
-            }`}
-          >
-            Progress
-          </button>
-        )}
-
-        {isActionsVisible && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('actions')}
-            className={`py-3 px-3.5 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
-              activeTab === 'actions'
-                ? 'border-[var(--accent)] text-[var(--accent)] font-semibold'
-                : 'border-transparent text-[#6B7280] hover:text-[#111827]'
-            }`}
-          >
-            <span>Action Items</span>
-            {attentionItems.length > 0 && (
-              <span className="w-4 h-4 rounded-full bg-[var(--accent)] text-white text-[10px] font-bold flex items-center justify-center">
-                {attentionItems.length}
-              </span>
-            )}
-          </button>
-        )}
-
-        {isReportsVisible && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('reports')}
-            className={`py-3 px-3.5 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'reports'
-                ? 'border-[var(--accent)] text-[var(--accent)] font-semibold'
-                : 'border-transparent text-[#6B7280] hover:text-[#111827]'
-            }`}
-          >
-            Reports
-          </button>
-        )}
-
-        {isFilesSupportVisible && (
-          <button
-            type="button"
-            onClick={() => setActiveTab('files_support')}
-            className={`py-3 px-3.5 text-xs font-bold border-b-2 transition-all cursor-pointer whitespace-nowrap ${
-              activeTab === 'files_support'
-                ? 'border-[var(--accent)] text-[var(--accent)] font-semibold'
-                : 'border-transparent text-[#6B7280] hover:text-[#111827]'
-            }`}
-          >
-            Files & Support
-          </button>
-        )}
-      </nav>
-
-      {/* 4. MAIN VIEWPORT CONTENT */}
-      <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 md:p-8 space-y-8">
-        {/* ========================================================================= */}
-        {/* TAB 1: HOME */}
-        {/* ========================================================================= */}
-        {activeTab === 'home' && (
-          <div className="space-y-6">
-            {/* 0. WELCOME MOMENT (First portal visit only, CSS-only confetti burst, dismissible) */}
-            {!client.welcomeMomentDismissed && !welcomeDismissedLocal && (
-              <div className="relative overflow-hidden bg-gradient-to-br from-[#111111] via-[#1a1a1a] to-[#262626] text-white rounded-[12px] p-6 sm:p-8 shadow-md border border-black/10">
-                {/* CSS Confetti Burst (max 2 seconds, disabled when prefers-reduced-motion) */}
-                <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
-                  {[...Array(24)].map((_, i) => {
-                    const colors = ['#D92D50', '#F59E0B', '#10B981', '#3B82F6', '#EC4899', '#FFFFFF'];
-                    const left = (i * 4.1 + (i % 3) * 2) % 96 + 2;
-                    const delay = ((i % 6) * 0.12).toFixed(2);
-                    const bg = colors[i % colors.length];
-                    const size = 6 + (i % 4) * 2;
-                    return (
-                      <span
-                        key={i}
-                        className="confetti-particle"
-                        style={{
-                          left: `${left}%`,
-                          width: `${size}px`,
-                          height: `${size}px`,
-                          backgroundColor: bg,
-                          animationDelay: `${delay}s`,
-                          borderRadius: i % 2 === 0 ? '50%' : '2px',
-                        }}
-                      />
-                    );
-                  })}
-                </div>
-
-                <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1.5 max-w-xl">
-                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 text-white text-[11px] font-bold">
-                      <Sparkles size={13} className="text-[var(--accent)]" />
-                      <span>Welcome to your client portal</span>
-                    </div>
-                    <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                      Welcome, {client.businessName}
-                    </h2>
-                    <p className="text-xs text-gray-300 leading-relaxed">
-                      We are glad to work together. Track your delivery milestones, review design concepts, and submit onboarding materials here.
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleDismissWelcomeMoment}
-                    className="px-5 py-2.5 rounded-[8px] bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold transition-all shadow-xs cursor-pointer shrink-0 self-start sm:self-center"
-                  >
-                    Get started
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* 1. ONBOARDING CHECKLIST (TOP CARD) */}
-            {data.onboardingChecklist && data.onboardingChecklist.totalCount > 0 && (
-              <div>
-                {data.onboardingChecklist.isAllDone && !checklistExpanded ? (
-                  /* Collapsed 100% "All set" line */
-                  <div className="bg-white rounded-2xl p-4 border border-[#E5E7EB] shadow-2xs flex items-center justify-between transition-all">
-                    <div className="flex items-center gap-2.5 text-xs text-emerald-800 font-bold">
-                      <CheckCircle2 size={16} className="text-emerald-600" />
-                      <span>All set. All onboarding steps completed.</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setChecklistExpanded(true)}
-                      className="text-xs font-bold text-[#6B6B6B] hover:text-[#111111] transition-colors cursor-pointer underline"
-                    >
-                      View details ({data.onboardingChecklist.doneCount}/{data.onboardingChecklist.totalCount})
-                    </button>
-                  </div>
-                ) : (
-                  /* Full Onboarding Checklist Card */
-                  <div className="bg-white rounded-[12px] p-6 sm:p-8 border border-[#E5E7EB] shadow-xs space-y-5">
-                    <div className="flex items-center justify-between flex-wrap gap-3 pb-3 border-b border-black/5">
-                      <div>
-                        <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
-                          Onboarding Checklist
-                        </span>
-                        <h2 className="text-lg font-bold text-[#111111] mt-0.5">
-                          Getting your website ready for launch
-                        </h2>
-                      </div>
-
-                      <div className="flex items-center gap-3">
-                        <span className="text-xs font-bold text-[#111111] bg-[#F1EFEF] px-3 py-1 rounded-full">
-                          {data.onboardingChecklist.doneCount} of {data.onboardingChecklist.totalCount} done
-                        </span>
-                        {data.onboardingChecklist.isAllDone && (
-                          <button
-                            type="button"
-                            onClick={() => setChecklistExpanded(false)}
-                            className="text-xs text-[#6B6B6B] hover:text-[#111111] font-semibold cursor-pointer"
-                          >
-                            Collapse
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Progress Bar */}
-                    <div className="space-y-1.5">
-                      <div className="w-full bg-[#F1EFEF] h-2.5 rounded-full overflow-hidden">
-                        <div
-                          className="bg-[var(--accent)] h-full rounded-full transition-all duration-500"
-                          style={{
-                            width: `${(data.onboardingChecklist.doneCount / Math.max(1, data.onboardingChecklist.totalCount)) * 100}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Primary Next Action Highlight */}
-                    {data.onboardingChecklist.primaryNextAction && (
-                      <div className="p-4 rounded-2xl bg-blue-50/30 border border-[var(--accent)]/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="flex items-start sm:items-center gap-2.5">
-                          <span className="w-2 h-2 rounded-full bg-[#D92D50] animate-pulse mt-1 sm:mt-0" />
-                          <div>
-                            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)] block sm:inline mr-2">
-                              Next Step:
-                            </span>
-                            <span className="text-xs font-bold text-[#111111]">
-                              {data.onboardingChecklist.primaryNextAction.label}
-                            </span>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const target = data.onboardingChecklist.primaryNextAction;
-                            if (!target) return;
-                            if (target.targetTab === 'actions') {
-                              if (target.targetRequestId) {
-                                const req = requests.find((r) => r.id === target.targetRequestId);
-                                if (req) setSelectedRequest(req);
-                              }
-                              setActiveTab('actions');
-                            } else if (target.targetTab === 'progress') {
-                              setActiveTab('progress');
-                            } else {
-                              setActiveTab('home');
-                            }
-                          }}
-                          className="px-4 py-1.5 rounded-[8px] bg-[var(--accent)] hover:opacity-90 text-white text-xs font-semibold transition-all shadow-2xs cursor-pointer self-start sm:self-auto shrink-0 flex items-center gap-1.5"
-                        >
-                          <span>Complete this step</span>
-                          <ChevronRight size={13} />
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Checklist Items */}
-                    <div className="divide-y divide-black/5 pt-1">
-                      {data.onboardingChecklist.items.map((item, idx) => (
-                        <div
-                          key={item.id}
-                          className="py-3.5 flex items-center justify-between gap-4 text-xs transition-colors hover:bg-black/[0.01] px-2 rounded-xl"
-                        >
-                          <div className="flex items-center gap-3">
-                            <div className="mt-0.5 shrink-0">
-                              {item.isDone ? (
-                                <div className="w-5 h-5 rounded-full bg-emerald-600 text-white flex items-center justify-center">
-                                  <Check size={12} />
-                                </div>
-                              ) : (
-                                <div className="w-5 h-5 rounded-full border-2 border-gray-300 text-gray-400 flex items-center justify-center text-[10px] font-bold">
-                                  {idx + 1}
-                                </div>
-                              )}
-                            </div>
-
-                            <div>
-                              <span
-                                className={`font-semibold block ${
-                                  item.isDone ? 'line-through text-[#6B6B6B]' : 'text-[#111111]'
-                                }`}
-                              >
-                                {item.label}
-                              </span>
-                              {item.isWelcomeOffer && item.offerText && (
-                                <p className="text-[11px] text-[#6B6B6B] mt-0.5">{item.offerText}</p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div>
-                            {item.isDone ? (
-                              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200">
-                                Done
-                              </span>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (item.targetTab === 'actions') {
-                                    if (item.targetRequestId) {
-                                      const req = requests.find((r) => r.id === item.targetRequestId);
-                                      if (req) setSelectedRequest(req);
-                                    }
-                                    setActiveTab('actions');
-                                  } else if (item.targetTab === 'progress') {
-                                    setActiveTab('progress');
-                                  } else {
-                                    setActiveTab('home');
-                                  }
-                                }}
-                                className="text-xs font-semibold text-[var(--accent)] hover:underline flex items-center gap-1 cursor-pointer"
-                              >
-                                <span>Open</span>
-                                <ChevronRight size={13} />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* 2. COMPACT FOUR-STEP PROGRESS TRACKER (HOME) */}
-            <div className="bg-white rounded-[12px] p-6 sm:p-8 border border-[#E5E7EB] shadow-xs space-y-5">
-              <div className="flex items-center justify-between flex-wrap gap-2">
-                <div>
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent)]">
-                    Milestone Progress
-                  </span>
-                  <h3 className="text-base font-bold text-[#111111] mt-0.5">
-                    Project delivery roadmap
-                  </h3>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  {data.progressTracker.expectedLaunchDate && (
-                    <span className="text-xs font-semibold text-[#6B6B6B]">
-                      Expected launch:{' '}
-                      <span className="text-[#111111] font-bold">
-                        {data.progressTracker.expectedLaunchDate}
-                      </span>
-                    </span>
-                  )}
-                  <span
-                    className={`px-3 py-1 rounded-full text-xs font-bold ${
-                      data.progressTracker.ballInCourt === 'Client'
-                        ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                        : 'bg-emerald-100 text-emerald-900 border border-emerald-200'
-                    }`}
-                  >
-                    {data.progressTracker.ballInCourt === 'Client' ? 'Waiting on you' : 'Waiting on us'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Milestones horizontal row */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-                {data.progressTracker.milestones.map((m, idx) => (
-                  <div
-                    key={m.id}
-                    className={`p-3.5 rounded-2xl border transition-all ${
-                      m.status === 'done'
-                        ? 'bg-emerald-50/50 border-emerald-200 text-emerald-900'
-                        : m.status === 'in_progress'
-                        ? 'bg-blue-50/40 border-[var(--accent)] text-[#111111] ring-1 ring-[var(--accent)]/50'
-                        : 'bg-[#FAFAFA] border-black/5 text-[#A8A5A5]'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-[10px] font-mono font-bold">0{idx + 1}</span>
-                      {m.status === 'done' ? (
-                        <div className="w-4 h-4 rounded-full bg-emerald-600 text-white flex items-center justify-center">
-                          <Check size={10} />
-                        </div>
-                      ) : m.status === 'in_progress' ? (
-                        <div className="w-2.5 h-2.5 rounded-full bg-[#D92D50] animate-pulse" />
-                      ) : (
-                        <div className="w-2 h-2 rounded-full bg-gray-300" />
-                      )}
-                    </div>
-                    <div className="text-xs font-bold leading-snug line-clamp-2">
-                      {m.label}
-                    </div>
-                    <div className="text-[10px] uppercase font-bold mt-1.5 tracking-wider">
-                      {m.status === 'done' ? 'Done' : m.status === 'in_progress' ? 'In progress' : 'Next'}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              <div className="pt-2 flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('progress')}
-                  className="text-xs font-semibold text-[var(--accent)] hover:underline flex items-center gap-1 cursor-pointer"
-                >
-                  <span>View full milestone details and design preview</span>
-                  <ChevronRight size={14} />
-                </button>
-              </div>
             </div>
-
-            {/* "Needs Your Attention" (Max 3 items, link to Action Items) */}
-            {attentionItems.length > 0 && (
-              <div className="bg-white rounded-[12px] p-6 border border-[#E5E7EB] shadow-xs space-y-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle size={16} className="text-[#D92D50]" />
-                    <h2 className="text-sm font-bold text-[#111111]">
-                      Needs Your Attention ({attentionItems.length})
-                    </h2>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('actions')}
-                    className="text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
-                  >
-                    View all action items
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  {attentionItems.slice(0, 3).map((item) => (
-                    <div
-                      key={item.id}
-                      onClick={() => {
-                        setSelectedRequest(item);
-                        setActiveTab('actions');
-                      }}
-                      className="p-4 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB] hover:border-[var(--accent)]/40 transition-all cursor-pointer flex flex-col justify-between group"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="text-[10px] font-bold uppercase tracking-wider bg-[#F1EFEF] px-2 py-0.5 rounded text-[#111111]">
-                            {item.type}
-                          </span>
-                          <span className="text-[10px] text-[#A8A5A5]">Due {item.deadline}</span>
-                        </div>
-                        <h3 className="text-xs font-bold text-[#111111] group-hover:text-[var(--accent)] transition-colors line-clamp-1">
-                          {item.title}
-                        </h3>
-                        <p className="text-[11px] text-[#6B6B6B] mt-1 line-clamp-2">
-                          {item.description}
-                        </p>
-                      </div>
-
-                      <div className="pt-3 flex items-center text-xs font-bold text-[var(--accent)]">
-                        <span>Answer request</span>
-                        <ChevronRight size={13} />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
+          </PortalCard>
+        ) : (
+          <>
+            {/* ========================================================================= */}
+            {/* TAB 1: HOME */}
+            {/* ========================================================================= */}
+            {activeTab === 'home' && (
+              <PortalHomeTab
+                data={data}
+                welcomeDismissedLocal={welcomeDismissedLocal}
+                onDismissWelcomeMoment={handleDismissWelcomeMoment}
+                checklistExpanded={checklistExpanded}
+                onToggleChecklistExpanded={setChecklistExpanded}
+                onSelectTab={setActiveTab}
+                onSelectRequest={setSelectedRequest}
+                isProgressVisible={isProgressVisible}
+                isActionsVisible={isActionsVisible}
+                isReportsVisible={isReportsVisible}
+                copiedReferralLink={copiedReferralLink}
+                onCopyReferralLink={(url) => {
+                  navigator.clipboard.writeText(url);
+                  setCopiedReferralLink(true);
+                  setToastMessage('Referral link copied to clipboard!');
+                  setTimeout(() => {
+                    setCopiedReferralLink(false);
+                    setToastMessage(null);
+                  }, 2500);
+                }}
+                onOpenExplainer={() => setShowExplainerModal(true)}
+                referralBtnRef={referralBtnRef}
+              />
             )}
-
-            {/* "This Month" Snapshot (3 numbers from latest published report) */}
-            <div className="bg-white rounded-[12px] p-6 border border-[#E5E7EB] shadow-xs space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-[#A8A5A5]">
-                    Performance Snapshot
-                  </span>
-                  <h2 className="text-sm font-bold text-[#111111]">
-                    {currentReport ? currentReport.monthLabel : 'Latest Monthly Report'}
-                  </h2>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('reports')}
-                  className="text-xs font-semibold text-[var(--accent)] hover:underline cursor-pointer"
-                >
-                  View full report
-                </button>
-              </div>
-
-              {currentReport ? (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-1">
-                  <div className="p-4 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB]">
-                    <span className="text-xs text-[#A8A5A5] font-semibold block mb-1">
-                      Website Visitors
-                    </span>
-                    <div className="text-2xl font-bold text-[#111111] tabular-nums">
-                      {currentReport.visitors.value.toLocaleString()}
-                    </div>
-                    <span className="text-[10px] text-[#6B6B6B] mt-1 block">
-                      Source: {currentReport.visitors.source}
-                    </span>
-                  </div>
-
-                  <div className="p-4 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB]">
-                    <span className="text-xs text-[#A8A5A5] font-semibold block mb-1">
-                      Enquiries Received
-                    </span>
-                    <div className="text-2xl font-bold text-[#111111] tabular-nums">
-                      {currentReport.enquiries.value.toLocaleString()}
-                    </div>
-                    <span className="text-[10px] text-[#6B6B6B] mt-1 block">
-                      Source: {currentReport.enquiries.source}
-                    </span>
-                  </div>
-
-                  <div className="p-4 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB]">
-                    <span className="text-xs text-[#A8A5A5] font-semibold block mb-1">
-                      Google Maps Profile Views
-                    </span>
-                    <div className="text-2xl font-bold text-[#111111] tabular-nums">
-                      {currentReport.profileViews.value.toLocaleString()}
-                    </div>
-                    <span className="text-[10px] text-[#6B6B6B] mt-1 block">
-                      Source: {currentReport.profileViews.source}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="p-8 text-center text-xs text-[#6B6B6B] rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB]">
-                  Your first performance report arrives on {client.nextReportDue || 'the scheduled report date'}.
-                </div>
-              )}
-            </div>
-
-            {/* Next Meeting Card */}
-            {meetings.length > 0 && (
-              <div className="bg-white rounded-[12px] p-6 border border-[#E5E7EB] shadow-xs flex items-center justify-between flex-wrap gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="w-10 h-10 rounded-2xl bg-[#F8F7F7] border border-[#E5E7EB] flex items-center justify-center text-[#111111]">
-                    <Calendar size={18} />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">
-                      Upcoming Review
-                    </span>
-                    <h3 className="text-sm font-bold text-[#111111]">
-                      {meetings[0].title}
-                    </h3>
-                    <div className="text-xs text-[#6B6B6B] flex items-center gap-2 mt-0.5">
-                      <Clock size={12} />
-                      <span>{meetings[0].startsAt} ({meetings[0].durationMin} min)</span>
-                    </div>
-                  </div>
-                </div>
-
-                {meetings[0].link && (
-                  <a
-                    href={meetings[0].link}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-4 py-2 rounded-full bg-[var(--accent)] hover:opacity-90 text-white text-xs font-bold transition-colors shadow-2xs"
-                  >
-                    Join Video Call
-                  </a>
-                )}
-              </div>
-            )}
-
-            {/* Booking Card */}
-            {data.bookingLink && (
-              <div className="bg-white rounded-[12px] p-6 border border-[#E5E7EB] shadow-xs flex items-center justify-between flex-wrap gap-4">
-                <div className="flex items-center gap-3.5">
-                  <div className="w-10 h-10 rounded-2xl bg-[#F8F7F7] border border-[#E5E7EB] flex items-center justify-center text-[#111111]">
-                    <Calendar size={18} />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)]">
-                      Direct Scheduling
-                    </span>
-                    <h3 className="text-sm font-bold text-[#111111]">
-                      Book a meeting
-                    </h3>
-                    <p className="text-xs text-[#A8A5A5] mt-0.5">
-                      Third-party scheduling service.
-                    </p>
-                  </div>
-                </div>
-
-                <a
-                  href={data.bookingLink}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[var(--accent)] hover:opacity-90 text-white text-xs font-bold transition-colors shadow-2xs"
-                >
-                  <span>Book a meeting</span>
-                  <ExternalLink size={12} />
-                </a>
-              </div>
-            )}
-
-            {/* Share with a friend (Referral Programme) */}
-            {data.referral?.enabled && (
-              <div className="bg-white rounded-[12px] p-6 sm:p-7 border border-[#E5E7EB] shadow-xs space-y-5">
-                {/* Friend reward received banner */}
-                {data.referral.receivedFreeMonthsText && (
-                  <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200/60 flex items-center gap-3 text-xs text-emerald-900 font-medium">
-                    <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-                    <span>{data.referral.receivedFreeMonthsText}</span>
-                  </div>
-                )}
-
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-black/5">
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--accent)] bg-blue-50 px-2.5 py-0.5 rounded-full">
-                        Referral Programme
-                      </span>
-                      <span className="text-xs text-[#6B6B6B] font-mono font-medium">
-                        Code: <strong className="text-[#111111]">{data.referral.referralCode}</strong>
-                      </span>
-                    </div>
-                    <h3 className="text-base font-bold text-[#111111]">Share with a friend</h3>
-                    {/* One-line summary */}
-                    <p className="text-xs text-[#6B6B6B] leading-relaxed">
-                      {data.referral.summaryText || 'Invite a friend. When they join, you both get a free month.'}
-                    </p>
-                  </div>
-
-                  {/* See how a referral can save you {savings_price} */}
-                  {data.referral.savingsPriceFormatted && (
-                    <button
-                      type="button"
-                      onClick={() => setShowExplainerModal(true)}
-                      className="px-4 py-2 rounded-xl bg-[#F8F7F7] hover:bg-[#ECEAEA] text-[#111111] border border-black/10 text-xs font-semibold transition-all shrink-0 cursor-pointer text-left sm:text-center"
-                    >
-                      See how a referral can save you {data.referral.savingsPriceFormatted}
-                    </button>
-                  )}
-                </div>
-
-                {/* Share Link Row with Copy Button */}
-                <div className="space-y-2">
-                  <label className="block text-xs font-semibold text-[#111111]">
-                    Your personal referral link
-                  </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      readOnly
-                      value={data.referral.shareUrl}
-                      className="flex-1 px-3.5 py-2.5 text-xs bg-[#F8F7F7] border border-black/10 rounded-xl text-[#111111] font-mono focus:outline-none select-all"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(data.referral?.shareUrl || '');
-                        setCopiedReferralLink(true);
-                        setToastMessage('Referral link copied to clipboard!');
-                        setTimeout(() => {
-                          setCopiedReferralLink(false);
-                          setToastMessage(null);
-                        }, 2500);
-                      }}
-                      className="px-4 py-2.5 rounded-xl bg-[#111111] hover:bg-black text-white text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer shrink-0"
-                    >
-                      {copiedReferralLink ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                      <span>{copiedReferralLink ? 'Copied' : 'Copy link'}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Direct Share Options (WhatsApp & Email) */}
-                <div className="space-y-2">
-                  <span className="block text-xs font-semibold text-[#111111]">
-                    Share directly
-                  </span>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <a
-                      href={`https://wa.me/?text=${encodeURIComponent(data.referral.shareText)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="px-4 py-2 rounded-xl bg-[#25D366]/10 hover:bg-[#25D366]/20 text-[#128C7E] border border-[#25D366]/30 text-xs font-bold transition-all flex items-center gap-2 cursor-pointer shadow-2xs"
-                    >
-                      <Share2 size={14} />
-                      <span>WhatsApp</span>
-                    </a>
-
-                    <a
-                      href={`mailto:?subject=${encodeURIComponent('Recommendation: Digital systems with Open Hours')}&body=${encodeURIComponent(data.referral.shareText)}`}
-                      className="px-4 py-2 rounded-xl bg-[#F8F7F7] hover:bg-[#ECEAEA] text-[#111111] border border-black/10 text-xs font-bold transition-all flex items-center gap-2 cursor-pointer shadow-2xs"
-                    >
-                      <Mail size={14} />
-                      <span>Email</span>
-                    </a>
-
-                    <span className="text-[11px] text-[#A8A5A5] italic">
-                      The app never sends emails or messages automatically on your behalf.
-                    </span>
-                  </div>
-                </div>
-
-                {/* Referral Status Counts: 5 Tiles (Waiting, Approved, Free months earned, Used, Remaining) */}
-                <div className="pt-3 border-t border-black/5 space-y-3">
-                  <div className="text-xs font-bold text-[#111111]">
-                    Your referral activity
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                    <div className="p-3 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB] text-center">
-                      <span className="text-[10px] text-[#6B6B6B] block mb-1">Waiting</span>
-                      <span className="text-lg font-bold text-[#111111] tabular-nums">
-                        {data.referral.counts.waiting ?? 0}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB] text-center">
-                      <span className="text-[10px] text-[#6B6B6B] block mb-1">Approved</span>
-                      <span className="text-lg font-bold text-[#111111] tabular-nums">
-                        {data.referral.counts.approved ?? 0}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB] text-center">
-                      <span className="text-[10px] text-[#6B6B6B] block mb-1">Free months earned</span>
-                      <span className="text-lg font-bold text-[#111111] tabular-nums">
-                        {data.referral.counts.earnedMonths ?? 0}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB] text-center">
-                      <span className="text-[10px] text-[#6B6B6B] block mb-1">Used</span>
-                      <span className="text-lg font-bold text-[#111111] tabular-nums">
-                        {data.referral.counts.usedMonths ?? 0}
-                      </span>
-                    </div>
-                    <div className="p-3 rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB] text-center">
-                      <span className="text-[10px] text-[#6B6B6B] block mb-1">Remaining</span>
-                      <span className="text-lg font-bold text-[var(--accent)] tabular-nums">
-                        {data.referral.counts.remainingMonths ?? 0}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Next reward computed from milestone rows */}
-                  {data.referral.nextReward && (
-                    <div className="p-3 rounded-xl bg-[#F8F9FA] border border-[#E5E7EB] text-xs text-[#111111] flex items-center justify-between">
-                      <span className="font-semibold text-[#6B6B6B]">Next reward:</span>
-                      <span className="font-bold text-[#111111]">
-                        {data.referral.nextReward.moreNeeded} more referral{data.referral.nextReward.moreNeeded === 1 ? '' : 's'} = {data.referral.nextReward.rewardMonths} months
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Referral activity rows: status only (Waiting / Approved / Credited N months) - NO names */}
-                  {data.referral.referralRows && data.referral.referralRows.length > 0 && (
-                    <div className="pt-2 space-y-1.5">
-                      <div className="text-[11px] font-semibold text-[#6B6B6B] uppercase tracking-wider">
-                        Recent referrals
-                      </div>
-                      <div className="divide-y divide-black/5 rounded-xl border border-[#E5E7EB] bg-[#FAFAFA] overflow-hidden">
-                        {data.referral.referralRows.map((row) => (
-                          <div key={row.id} className="p-2.5 px-3 flex items-center justify-between text-xs">
-                            <div className="flex items-center gap-2">
-                              <span
-                                className={`inline-block w-2 h-2 rounded-full ${
-                                  row.status === 'Credited'
-                                    ? 'bg-emerald-500'
-                                    : row.status === 'Approved'
-                                    ? 'bg-blue-500'
-                                    : 'bg-amber-400'
-                                }`}
-                              />
-                               <span className="font-medium text-[#111111]">
-                                {row.status === 'Credited'
-                                  ? `Credited ${row.months ?? 1} month${(row.months ?? 1) === 1 ? '' : 's'}`
-                                  : row.status}
-                              </span>
-                            </div>
-                            <span className="text-[11px] text-[#888888] font-mono">
-                              {row.date ? new Date(row.date).toLocaleDateString() : 'Recent'}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="text-[11px] text-[#A8A5A5] pt-1">
-                    Rewards are applied after your friend becomes a paying client.
-                  </div>
-                </div>
-
-                {/* Explainer Modal */}
-                {showExplainerModal && data.referral.clientExplainer && (
-                  <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-                    <div className="bg-white rounded-[12px] max-w-2xl w-full p-6 sm:p-8 space-y-6 shadow-2xl border border-black/10 my-8">
-                      <div className="flex items-center justify-between pb-3 border-b border-black/10">
-                        <div className="space-y-0.5">
-                          <h4 className="text-lg font-bold text-[#111111]">
-                            How our referral programme works
-                          </h4>
-                          <p className="text-xs text-[#6B6B6B]">
-                            Clear rewards with no hidden conditions
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setShowExplainerModal(false)}
-                          className="p-2 rounded-full hover:bg-black/5 text-[#6B6B6B] hover:text-[#111111] transition-all cursor-pointer"
-                          aria-label="Close explainer"
-                        >
-                          <X size={18} />
-                        </button>
-                      </div>
-
-                      <BoardExplainer
-                        steps={data.referral.clientExplainer.steps}
-                        description={data.referral.clientExplainer.description}
-                        tokens={{
-                          months_you: '1',
-                          months_friend: '1',
-                          savings_price: data.referral.savingsPriceFormatted || 'your monthly fee',
-                          max_months: '12',
-                        }}
-                      />
-
-                      <div className="pt-2 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setShowExplainerModal(false)}
-                          className="px-5 py-2.5 rounded-xl bg-[#111111] hover:bg-black text-white text-xs font-bold transition-all cursor-pointer"
-                        >
-                          Close
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
 
         {/* ========================================================================= */}
         {/* TAB 2: PROGRESS */}
@@ -2404,7 +1642,7 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
                 </>
               ) : (
                 <div className="p-10 text-center text-xs text-[#6B6B6B] rounded-[12px] bg-[#F9FAFB] border border-[#E5E7EB]">
-                  Your first report arrives on {client.nextReportDue || 'the scheduled date'}.
+                  Your first report arrives on {data.client.nextReportDue || 'the scheduled date'}.
                 </div>
               )}
             </div>
@@ -2471,7 +1709,7 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
             </div>
 
             {/* CARD: ESTIMATE YOUR RETURN (ROI ESTIMATOR) */}
-            {client.roiEstimatorEnabled !== false && (
+            {data.client.roiEstimatorEnabled !== false && (
               <div className="bg-white rounded-[12px] p-6 sm:p-8 border border-[#E5E7EB] shadow-xs space-y-6">
                 <div className="flex items-center justify-between flex-wrap gap-3 pb-3 border-b border-black/5">
                   <div>
@@ -2482,11 +1720,11 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
                       Estimate your return
                     </h2>
                   </div>
-                  {client.showPlanPriceInPortal && (
+                  {data.client.showPlanPriceInPortal && (
                     <div className="px-3.5 py-1.5 rounded-full bg-[#F4F2F2] border border-[#E5E7EB] text-xs text-[#111111] font-semibold">
                       Current plan:{' '}
                       <span className="font-bold">
-                        €{client.monthlyFeeEUR || 450} / month
+                        €{data.client.monthlyFeeEUR || 450} / month
                       </span>
                     </div>
                   )}
@@ -3164,7 +2402,7 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
                       Google Review Target Link
                     </span>
                     <span className="text-xs text-[#6B6B6B] font-mono mt-0.5 block truncate max-w-md">
-                      {client.googleReviewLink || 'No Google review link set yet (configure in your portal or ask account manager)'}
+                      {data.client.googleReviewLink || 'No Google review link set yet (configure in your portal or ask account manager)'}
                     </span>
                   </div>
 
@@ -3201,7 +2439,93 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
             </div>
           </div>
         )}
-      </main>
+          </>
+        )}
+      </PortalShell>
+
+      {/* ========================================================================= */}
+      {/* MODAL: REFERRAL EXPLAINER                                                 */}
+      {/* ========================================================================= */}
+      {showExplainerModal && data?.referral?.clientExplainer && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              setShowExplainerModal(false);
+              referralBtnRef.current?.focus();
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="referral-explainer-modal-title"
+            className="oh-explainer-dialog rounded-[var(--radius-card)] shadow-[var(--shadow-modal)] border flex flex-col overflow-hidden"
+          >
+            <div
+              className="shrink-0 flex items-start justify-between gap-4 px-5 sm:px-8 pt-5 sm:pt-6 pb-4 border-b"
+              style={{ borderColor: 'var(--oh-explainer-board-border)' }}
+            >
+              <div className="space-y-0.5 min-w-0">
+                <h4
+                  id="referral-explainer-modal-title"
+                  className="text-lg font-bold break-words"
+                  style={{ color: 'var(--oh-explainer-text-primary)' }}
+                >
+                  How our referral programme works
+                </h4>
+                <p
+                  className="text-xs break-words"
+                  style={{ color: 'var(--oh-explainer-text-muted)' }}
+                >
+                  Clear rewards with no hidden conditions
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExplainerModal(false);
+                  referralBtnRef.current?.focus();
+                }}
+                className="p-2 rounded-full transition-colors cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                style={{ color: 'var(--oh-explainer-text-muted)' }}
+                aria-label="Close explainer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain custom-scrollbar px-5 sm:px-8 py-5 sm:py-6">
+              <BoardExplainer
+                steps={data.referral.clientExplainer.steps}
+                description={data.referral.clientExplainer.description}
+                tokens={{
+                  months_you: '1',
+                  months_friend: '1',
+                  savings_price: data.referral.savingsPriceFormatted || 'your monthly fee',
+                  max_months: '12',
+                }}
+              />
+            </div>
+
+            <div
+              className="shrink-0 px-5 sm:px-8 py-4 border-t flex justify-end"
+              style={{ borderColor: 'var(--oh-explainer-board-border)' }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setShowExplainerModal(false);
+                  referralBtnRef.current?.focus();
+                }}
+                className="px-5 py-2.5 rounded-xl bg-[#111111] hover:bg-black text-white text-xs font-bold transition-all cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ========================================================================= */}
       {/* MODAL: RAISE TICKET FORM */}
@@ -3363,40 +2687,33 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
       )}
 
       {/* GOOGLE REVIEW QR SHEET MODAL */}
-      <GoogleReviewQrModal
-        isOpen={showQrModal}
-        onClose={() => setShowQrModal(false)}
-        businessName={client.businessName}
-        reviewLink={client.googleReviewLink || ''}
-        brandColor={theme.accentColor || '#111111'}
-        logoUrl={theme.logoUrl}
-        canEditLink={true}
-        onUpdateReviewLink={async (newLink: string) => {
-          await updateClientGoogleReviewLink(client.id, newLink, isPreview ? 'client (preview)' : 'client');
-          showToast('Google review link saved successfully.');
-          await loadPortalData();
-        }}
-      />
+      {client && (
+        <GoogleReviewQrModal
+          isOpen={showQrModal}
+          onClose={() => setShowQrModal(false)}
+          businessName={client.businessName}
+          reviewLink={client.googleReviewLink || ''}
+          brandColor={theme.accentColor || '#111111'}
+          logoUrl={theme.logoUrl}
+          canEditLink={true}
+          onUpdateReviewLink={async (newLink: string) => {
+            await updateClientGoogleReviewLink(client.id, newLink, isPreview ? 'client (preview)' : 'client');
+            showToast('Google review link saved successfully.');
+            await loadPortalData();
+          }}
+        />
+      )}
 
       {/* Toast Notification */}
       {toastMessage && (
-        <div className="fixed bottom-6 right-6 z-50 bg-[#111111] text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs animate-in slide-in-from-bottom-2 duration-200">
+        <div className="fixed bottom-24 lg:bottom-6 right-4 sm:right-6 z-50 bg-[#111111] text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-xs animate-in slide-in-from-bottom-2 duration-200">
           <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
           <span>{toastMessage}</span>
         </div>
       )}
 
-      {/* Powered by Open Hours Footer */}
-      {theme.poweredByOpenHours && (
-        <footer className="mt-auto border-t border-black/5 py-6 px-6 text-center">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white border border-[#E5E7EB] text-[11px] font-semibold text-[#6B6B6B] shadow-2xs">
-            <LogoMark size={14} />
-            <span>Powered by Open Hours</span>
-          </div>
-        </footer>
-      )}
       {/* Reveal Sequence Overlay */}
-      {showPortalReveal && data?.websiteDemo && (
+      {showPortalReveal && !showWelcomeFlow && data?.websiteDemo && (
         <RevealSequenceOverlay
           businessName={data.client.businessName}
           logoDataUrl={theme.logoUrl}
@@ -3413,7 +2730,18 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
           }}
         />
       )}
-    </div>
-  </PortalThemeProvider>
+
+      {/* Full-Screen 5-Step Client Portal Welcome Flow */}
+      {data && (
+        <PortalWelcomeFlow
+          isOpen={showWelcomeFlow}
+          data={data}
+          onComplete={() => handleCompleteWelcomeFlow('home')}
+          onGoToSupport={() =>
+            handleCompleteWelcomeFlow(isFilesSupportVisible ? 'files_support' : 'home')
+          }
+        />
+      )}
+    </PortalThemeProvider>
   );
 };

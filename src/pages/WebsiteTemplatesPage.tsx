@@ -4,6 +4,8 @@ import {
   TemplateSource,
   DemoSiteDetails,
   DemoSiteBrand,
+  GitHubRateLimitInfo,
+  WebsiteStudioSettings,
 } from '../types/index.ts';
 import {
   getWebsiteTemplates,
@@ -14,6 +16,13 @@ import {
   saveTemplateSource,
   archiveTemplateSource,
   importTemplatesFromGitHub,
+  getGitHubScanCache,
+  saveGitHubScanCache,
+  getGitHubRateLimitState,
+  saveGitHubRateLimitState,
+  getWebsiteStudioSettings,
+  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS,
+  DEFAULT_THEME_COLOR_PRESETS,
 } from '../data/repo.ts';
 import { renderWebsiteTemplate } from '../lib/templateEngine.ts';
 import {
@@ -22,9 +31,27 @@ import {
   fetchGitHubRepoDetails,
   ScannedTemplateItem,
   GitHubScanResult,
+  GITHUB_SCAN_CACHE_TTL_MS,
+  GITHUB_UNAUTH_HOURLY_LIMIT,
+  buildGitHubScanCacheKey,
+  formatGitHubResetTime,
+  buildPlainRateLimitMessage,
+  GitHubRateLimitError,
+  reconcileScannedItemsWithTemplates,
 } from '../lib/githubSync.ts';
-import { extractDefaultConfig } from '../lib/reactTemplateManifest.ts';
+import {
+  extractDefaultConfig,
+  groupValidationErrorsByField,
+} from '../lib/reactTemplateManifest.ts';
 import { ReactTemplatePreview } from '../components/website/ReactTemplatePreview.tsx';
+import { StudioCard, StudioCardGrid, StudioCardMenuItem } from '../components/website/StudioCard.tsx';
+import {
+  stripTemplatePrefix,
+  formatTemplateCardSpecLine,
+  getTemplateAccentColor,
+  resolveTemplateSyncBadge,
+  StudioChip,
+} from '../components/website/studioCardHelpers.ts';
 import {
   Plus,
   Search,
@@ -53,7 +80,11 @@ import {
   Sparkles,
   Activity,
   CheckCircle,
+  ExternalLink,
 } from 'lucide-react';
+
+const RATE_LIMIT_COUNTDOWN_TICK_MS = 15000;
+const MS_PER_MINUTE = 60000;
 
 const DUMMY_DETAILS: DemoSiteDetails = {
   businessName: 'Fitzwilliam Practice',
@@ -78,15 +109,29 @@ const DUMMY_BRAND: DemoSiteBrand = {
   fontStack: 'system-ui, -apple-system, sans-serif',
 };
 
-export const WebsiteTemplatesPage: React.FC = () => {
+export interface WebsiteTemplatesPageProps {
+  onUseTemplate?: (templateId: string) => void;
+}
+
+export const WebsiteTemplatesPage: React.FC<WebsiteTemplatesPageProps> = ({
+  onUseTemplate,
+}) => {
   const [activeTab, setActiveTab] = useState<'templates' | 'sources'>('templates');
 
   // Templates list
   const [templates, setTemplates] = useState<WebsiteTemplate[]>([]);
   const [sources, setSources] = useState<TemplateSource[]>([]);
+  const [studioSettings, setStudioSettings] = useState<WebsiteStudioSettings>(() => ({
+    allowedPreviewDomains: [],
+    themeColorPresets: [...DEFAULT_THEME_COLOR_PRESETS],
+    ...DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS,
+  }));
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState<string>('all');
+  const [archiveTarget, setArchiveTarget] = useState<WebsiteTemplate | null>(null);
+  const [archivingTemplate, setArchivingTemplate] = useState(false);
 
   // Preview state
   const [previewTemplate, setPreviewTemplate] = useState<WebsiteTemplate | null>(null);
@@ -113,11 +158,54 @@ export const WebsiteTemplatesPage: React.FC = () => {
   // Scan & Import state
   const [selectedSourceId, setSelectedSourceId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+  const scanningRef = useRef(false);
   const [scanResult, setScanResult] = useState<GitHubScanResult | null>(null);
-  const [scanError, setScanError] = useState<string | null>(null);
+  const [scanError, setScanError] = useState<{ message: string; details?: string } | null>(null);
+  const [showScanErrorDetails, setShowScanErrorDetails] = useState(false);
+  const [scanCacheMeta, setScanCacheMeta] = useState<{ cachedAt: number; fromCache: boolean } | null>(null);
+  const [confirmForceRescan, setConfirmForceRescan] = useState(false);
+  const [rateLimitInfo, setRateLimitInfo] = useState<GitHubRateLimitInfo | null>(() =>
+    getGitHubRateLimitState()
+  );
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [confirmedDomains, setConfirmedDomains] = useState<Set<string>>(new Set());
   const [importing, setImporting] = useState(false);
+  const [importingPath, setImportingPath] = useState<string | null>(null);
+  const [importedPaths, setImportedPaths] = useState<Record<string, string>>({});
+  const [expandedErrorRows, setExpandedErrorRows] = useState<Set<string>>(new Set());
+  const [highlightedTemplateId, setHighlightedTemplateId] = useState<string | null>(null);
+  const [rescanningTemplateId, setRescanningTemplateId] = useState<string | null>(null);
+
+  const handleRateLimitUpdate = (info: GitHubRateLimitInfo) => {
+    const saved = saveGitHubRateLimitState(info);
+    setRateLimitInfo(saved);
+    setNowMs(Date.now());
+  };
+
+  const isRateLimited = Boolean(
+    rateLimitInfo && rateLimitInfo.remaining <= 0 && nowMs < rateLimitInfo.resetAt
+  );
+  const resetCountdownMinutes =
+    rateLimitInfo && isRateLimited
+      ? Math.max(1, Math.ceil((rateLimitInfo.resetAt - nowMs) / MS_PER_MINUTE))
+      : 0;
+
+  // Keep countdown & cache age updated and clear exhausted state once reset time passes
+  useEffect(() => {
+    if (!rateLimitInfo && !scanCacheMeta?.fromCache) return;
+    const tick = () => {
+      const current = Date.now();
+      setNowMs(current);
+      if (rateLimitInfo && rateLimitInfo.remaining <= 0 && current >= rateLimitInfo.resetAt) {
+        const cleared = saveGitHubRateLimitState(null);
+        setRateLimitInfo(cleared);
+      }
+    };
+    tick();
+    const timer = setInterval(tick, RATE_LIMIT_COUNTDOWN_TICK_MS);
+    return () => clearInterval(timer);
+  }, [rateLimitInfo?.remaining, rateLimitInfo?.resetAt, scanCacheMeta?.fromCache]);
 
   // Health check probe state
   const [testingHealthId, setTestingHealthId] = useState<string | null>(null);
@@ -157,20 +245,62 @@ export const WebsiteTemplatesPage: React.FC = () => {
     setTimeout(() => setCopiedKey(null), 2000);
   };
 
+  const hydrateCachedScanForSource = (
+    src: TemplateSource | undefined,
+    latestTemplates: WebsiteTemplate[]
+  ) => {
+    if (!src) {
+      setScanResult(null);
+      setScanCacheMeta(null);
+      return;
+    }
+    const cached = getGitHubScanCache(
+      buildGitHubScanCacheKey(src),
+      GITHUB_SCAN_CACHE_TTL_MS
+    );
+    if (cached && cached.result) {
+      const reconciledItems = reconcileScannedItemsWithTemplates(
+        cached.result.items || [],
+        src.id,
+        latestTemplates
+      );
+      setScanResult({ ...cached.result, items: reconciledItems });
+      setScanCacheMeta({ cachedAt: cached.cachedAt, fromCache: true });
+      const preselected = new Set<string>();
+      reconciledItems.forEach((item) => {
+        if (item.status === 'New' || item.status === 'Update available') {
+          preselected.add(item.path);
+        }
+      });
+      setSelectedPaths(preselected);
+    } else {
+      setScanResult(null);
+      setScanCacheMeta(null);
+      setSelectedPaths(new Set());
+    }
+  };
+
   const loadData = async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [tplList, srcList] = await Promise.all([
+      const [tplList, srcList, settingsObj] = await Promise.all([
         getWebsiteTemplates(),
         getTemplateSources(),
+        getWebsiteStudioSettings().catch(() => null),
       ]);
       setTemplates(tplList);
       setSources(srcList);
+      if (settingsObj) {
+        setStudioSettings(settingsObj);
+      }
       if (srcList.length > 0 && !selectedSourceId) {
         setSelectedSourceId(srcList[0].id);
+        hydrateCachedScanForSource(srcList[0], tplList);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load templates or sources:', err);
+      setLoadError(err?.message || 'Unable to load website templates.');
     } finally {
       setLoading(false);
     }
@@ -179,6 +309,23 @@ export const WebsiteTemplatesPage: React.FC = () => {
   useEffect(() => {
     loadData();
   }, []);
+
+  const cachedItemsBySourceId = React.useMemo(() => {
+    const map = new Map<string, ScannedTemplateItem[]>();
+    sources.forEach((src) => {
+      const cached = getGitHubScanCache(
+        buildGitHubScanCacheKey(src),
+        GITHUB_SCAN_CACHE_TTL_MS
+      );
+      if (cached && cached.result?.items) {
+        map.set(
+          src.id,
+          reconcileScannedItemsWithTemplates(cached.result.items, src.id, templates)
+        );
+      }
+    });
+    return map;
+  }, [sources, templates, scanResult]);
 
   const allTags = Array.from(
     new Set(templates.flatMap((t) => t.nicheTags || []))
@@ -250,20 +397,23 @@ export const WebsiteTemplatesPage: React.FC = () => {
     }
   };
 
-  // Archive template
-  const handleArchive = async (t: WebsiteTemplate) => {
-    if (!window.confirm(`Are you sure you want to archive "${t.name}"? It will no longer appear in the Website Studio.`)) {
-      return;
-    }
+  // Archive template (in-app modal confirmation)
+  const handleConfirmArchive = async () => {
+    if (!archiveTarget) return;
+    const target = archiveTarget;
+    setArchivingTemplate(true);
     try {
-      await archiveWebsiteTemplate(t.id);
-      showToast(`Archived "${t.name}".`);
+      await archiveWebsiteTemplate(target.id);
+      setArchiveTarget(null);
+      showToast(`Archived "${target.name}".`);
       loadData();
-      if (previewTemplate?.id === t.id) {
+      if (previewTemplate?.id === target.id) {
         setPreviewTemplate(null);
       }
     } catch (err: any) {
       showToast(err.message || 'Failed to archive template.');
+    } finally {
+      setArchivingTemplate(false);
     }
   };
 
@@ -319,8 +469,14 @@ export const WebsiteTemplatesPage: React.FC = () => {
     }, 8000);
   };
 
-  // Detect branch from GitHub
+  // Detect branch from GitHub (explicit button click only)
   const handleDetectBranch = async (repoInputToUse?: string) => {
+    if (isRateLimited) {
+      setSourceFormError(
+        buildPlainRateLimitMessage(rateLimitInfo!.resetAt)
+      );
+      return;
+    }
     const input = repoInputToUse || sourceRepoInput;
     const parsed = parseGitHubRepoInput(input, sourceBranch, sourceFolder);
     if (!parsed.valid || !parsed.owner || !parsed.repo) {
@@ -329,18 +485,23 @@ export const WebsiteTemplatesPage: React.FC = () => {
     setDetectingBranch(true);
     setSourceFormError(null);
     try {
-      const details = await fetchGitHubRepoDetails(parsed.owner, parsed.repo);
+      const details = await fetchGitHubRepoDetails(parsed.owner, parsed.repo, {
+        onRateLimitUpdate: handleRateLimitUpdate,
+      });
       if (details.defaultBranch) {
         setSourceBranch(details.defaultBranch);
       }
     } catch (err: any) {
+      if (err instanceof GitHubRateLimitError) {
+        handleRateLimitUpdate(err.rateLimit);
+      }
       setSourceFormError(err.message || 'Failed to detect branch from repository.');
     } finally {
       setDetectingBranch(false);
     }
   };
 
-  // Handle adding new GitHub source
+  // Handle adding new GitHub source (never auto-scans)
   const handleAddSource = async (e: React.FormEvent) => {
     e.preventDefault();
     setSourceFormError(null);
@@ -353,9 +514,13 @@ export const WebsiteTemplatesPage: React.FC = () => {
 
     setSavingSource(true);
     try {
-      // Verify repository exists and detect default branch via GET /repos/{owner}/{repo}
-      const details = await fetchGitHubRepoDetails(parsed.owner, parsed.repo);
-      const effectiveBranch = sourceBranch.trim() || details.defaultBranch || 'main';
+      let effectiveBranch = sourceBranch.trim() || 'main';
+      if (!isRateLimited) {
+        const details = await fetchGitHubRepoDetails(parsed.owner, parsed.repo, {
+          onRateLimitUpdate: handleRateLimitUpdate,
+        });
+        effectiveBranch = sourceBranch.trim() || details.defaultBranch || 'main';
+      }
 
       const created = await saveTemplateSource({
         owner: parsed.owner,
@@ -364,24 +529,47 @@ export const WebsiteTemplatesPage: React.FC = () => {
         folder: parsed.folder || '',
       });
 
-      showToast(`Added GitHub source ${created.owner}/${created.repo}.`);
+      showToast(`Added GitHub source ${created.owner}/${created.repo}. Click "Scan Repository" when ready.`);
       setAddSourceModalOpen(false);
       setSourceRepoInput('');
       setSourceBranch('main');
       setSourceFolder('');
       await loadData();
       setSelectedSourceId(created.id);
-      // Auto-trigger scan for the newly added source
-      runScan(created);
+      setScanResult(null);
+      setScanCacheMeta(null);
+      setScanError(null);
     } catch (err: any) {
+      if (err instanceof GitHubRateLimitError) {
+        handleRateLimitUpdate(err.rateLimit);
+      }
       setSourceFormError(err.message || 'Failed to save GitHub source.');
     } finally {
       setSavingSource(false);
     }
   };
 
-  // Run scan for a source
-  const runScan = async (sourceToScan?: TemplateSource) => {
+  // Select active source without scanning
+  const handleSelectSource = (src: TemplateSource) => {
+    setSelectedSourceId(src.id);
+    setScanError(null);
+    setShowScanErrorDetails(false);
+    setConfirmForceRescan(false);
+    setConfirmedDomains(new Set());
+    setImportedPaths({});
+    setExpandedErrorRows(new Set());
+    hydrateCachedScanForSource(src, templates);
+  };
+
+  // Run scan for a single active source (one scan at a time, 10-minute cache unless force)
+  const runScan = async (
+    sourceToScan?: TemplateSource,
+    options?: { force?: boolean }
+  ) => {
+    if (scanningRef.current) {
+      return;
+    }
+
     const targetSource =
       sourceToScan || sources.find((s) => s.id === selectedSourceId);
     if (!targetSource) {
@@ -389,17 +577,76 @@ export const WebsiteTemplatesPage: React.FC = () => {
       return;
     }
 
+    const currentRateLimit = rateLimitInfo || getGitHubRateLimitState();
+    if (
+      currentRateLimit &&
+      currentRateLimit.remaining <= 0 &&
+      Date.now() < currentRateLimit.resetAt
+    ) {
+      setRateLimitInfo(currentRateLimit);
+      setNowMs(Date.now());
+      setScanError({
+        message: buildPlainRateLimitMessage(currentRateLimit.resetAt),
+      });
+      return;
+    }
+
+    const cacheKey = buildGitHubScanCacheKey(targetSource);
+    if (!options?.force) {
+      const cached = getGitHubScanCache(cacheKey, GITHUB_SCAN_CACHE_TTL_MS);
+      if (cached && cached.result) {
+        const latestTemplates = await getWebsiteTemplates();
+        setTemplates(latestTemplates);
+        const reconciledItems = reconcileScannedItemsWithTemplates(
+          cached.result.items || [],
+          targetSource.id,
+          latestTemplates
+        );
+        const hydratedResult: GitHubScanResult = {
+          ...cached.result,
+          items: reconciledItems,
+        };
+        setScanError(null);
+        setShowScanErrorDetails(false);
+        setConfirmForceRescan(false);
+        setScanResult(hydratedResult);
+        setScanCacheMeta({ cachedAt: cached.cachedAt, fromCache: true });
+        setNowMs(Date.now());
+
+        const preselected = new Set<string>();
+        reconciledItems.forEach((item) => {
+          if (item.status === 'New' || item.status === 'Update available') {
+            preselected.add(item.path);
+          }
+        });
+        setSelectedPaths(preselected);
+        return;
+      }
+    }
+
+    scanningRef.current = true;
     setScanning(true);
     setScanError(null);
+    setShowScanErrorDetails(false);
+    setConfirmForceRescan(false);
     setScanResult(null);
+    setScanCacheMeta(null);
     setSelectedPaths(new Set());
     setConfirmedDomains(new Set());
+    setImportedPaths({});
+    setExpandedErrorRows(new Set());
 
     try {
-      const result = await scanGitHubTemplateSource(targetSource, templates);
+      const latestTemplates = await getWebsiteTemplates();
+      setTemplates(latestTemplates);
+      const result = await scanGitHubTemplateSource(targetSource, latestTemplates, {
+        onRateLimitUpdate: handleRateLimitUpdate,
+      });
+      const cachedEntry = saveGitHubScanCache(cacheKey, result);
       setScanResult(result);
+      setScanCacheMeta({ cachedAt: cachedEntry.cachedAt, fromCache: false });
+      setNowMs(Date.now());
 
-      // Pre-select items that are New or have Update available
       const preselected = new Set<string>();
       result.items.forEach((item) => {
         if (item.status === 'New' || item.status === 'Update available') {
@@ -409,13 +656,24 @@ export const WebsiteTemplatesPage: React.FC = () => {
       setSelectedPaths(preselected);
 
       if (result.items.length === 0) {
-        showToast(`Scan complete: No templates found. See diagnostics below.`);
+        showToast('Scan complete: No templates found. See diagnostics below.');
       } else {
         showToast(`Scan complete: Found ${result.items.length} templates (${result.validCount} valid).`);
       }
     } catch (err: any) {
-      setScanError(err.message || 'Scan failed.');
+      if (err instanceof GitHubRateLimitError) {
+        handleRateLimitUpdate(err.rateLimit);
+        setScanError({
+          message: err.message,
+          details: err.technicalDetails,
+        });
+      } else {
+        setScanError({
+          message: err?.message || 'Scan failed.',
+        });
+      }
     } finally {
+      scanningRef.current = false;
       setScanning(false);
     }
   };
@@ -451,16 +709,123 @@ export const WebsiteTemplatesPage: React.FC = () => {
     setSelectedPaths(next);
   };
 
-  // Select all valid items
+  const isRowSelectable = (item: ScannedTemplateItem) =>
+    (item.status === 'New' || item.status === 'Update available') && !importedPaths[item.path];
+
+  // Select all valid items needing import/update
   const toggleSelectAllValid = () => {
     if (!scanResult) return;
-    const validItems = scanResult.items.filter(
-      (i) => i.status === 'New' || i.status === 'Update available' || i.status === 'Unchanged'
-    );
-    if (selectedPaths.size === validItems.length) {
+    const validItems = scanResult.items.filter(isRowSelectable);
+    if (validItems.length === 0) {
+      setSelectedPaths(new Set());
+      return;
+    }
+    const allSelected = validItems.every((i) => selectedPaths.has(i.path));
+    if (allSelected) {
       setSelectedPaths(new Set());
     } else {
       setSelectedPaths(new Set(validItems.map((i) => i.path)));
+    }
+  };
+
+  const buildImportPayloadItem = (i: ScannedTemplateItem, headSha: string) => ({
+    path: i.path,
+    name: i.name,
+    description: i.description,
+    nicheTags: i.nicheTags,
+    html: i.html || '',
+    blobSha: i.blobSha || 'blob',
+    commitSha: i.commitSha || headSha,
+    thumbnailDataUrl: i.thumbnailDataUrl,
+    templateType: i.templateType || 'html',
+    manifest: i.manifest,
+    previewUrl: i.previewUrl,
+  });
+
+  const handleOpenImportedTemplate = (templateId?: string) => {
+    setSearchQuery('');
+    setSelectedTag('all');
+    setActiveTab('templates');
+    if (templateId) {
+      setHighlightedTemplateId(templateId);
+      setTimeout(() => {
+        const el = document.querySelector(`[data-template-id="${templateId}"]`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 60);
+      setTimeout(() => {
+        setHighlightedTemplateId((cur) => (cur === templateId ? null : cur));
+      }, 4500);
+    }
+  };
+
+  // Per-row immediate Import / Update action (uses same importTemplatesFromGitHub function as "Import selected")
+  const handleImportSingleRow = async (item: ScannedTemplateItem) => {
+    const activeSource = sources.find((s) => s.id === selectedSourceId);
+    if (!activeSource || !scanResult) return;
+
+    const isImportable =
+      (item.status === 'New' || item.status === 'Update available') &&
+      (item.templateType === 'react' ? !!item.manifest : !!item.html);
+    if (!isImportable) return;
+
+    if (item.requiresDomainConfirmation && !confirmedDomains.has(item.path)) {
+      showToast(
+        `Please confirm external preview host "${item.previewHost || 'external'}" before importing.`
+      );
+      return;
+    }
+
+    setImportingPath(item.path);
+    try {
+      const res = await importTemplatesFromGitHub(activeSource.id, [
+        buildImportPayloadItem(item, scanResult.headSha),
+      ]);
+      const latestTemplates = await getWebsiteTemplates();
+      setTemplates(latestTemplates);
+
+      const affectedTpl = res.templates[0];
+      const importedId = affectedTpl?.id || item.existingTemplateId || '';
+      setImportedPaths((prev) => ({ ...prev, [item.path]: importedId }));
+      setSelectedPaths((prev) => {
+        const next = new Set(prev);
+        next.delete(item.path);
+        return next;
+      });
+      setScanResult((prev) => {
+        if (!prev) return prev;
+        const nextResult: GitHubScanResult = {
+          ...prev,
+          items: reconcileScannedItemsWithTemplates(
+            prev.items.map((row) =>
+              row.path === item.path && affectedTpl
+                ? {
+                    ...row,
+                    existingTemplateId: affectedTpl.id,
+                    existingVersion: affectedTpl.version,
+                  }
+                : row
+            ),
+            activeSource.id,
+            latestTemplates
+          ),
+        };
+        saveGitHubScanCache(buildGitHubScanCacheKey(activeSource), nextResult);
+        return nextResult;
+      });
+
+      showToastWithLink(
+        res.updated > 0
+          ? `Updated "${affectedTpl?.name || item.name}" to v${affectedTpl?.version || 1}.`
+          : `Imported "${affectedTpl?.name || item.name}".`,
+        'Open template',
+        () => handleOpenImportedTemplate(importedId)
+      );
+    } catch (err: any) {
+      showToast(`Import failed: ${err.message || 'Unknown error'}`);
+    } finally {
+      setImportingPath(null);
     }
   };
 
@@ -472,7 +837,7 @@ export const WebsiteTemplatesPage: React.FC = () => {
     const itemsToImport = scanResult.items.filter(
       (item) =>
         selectedPaths.has(item.path) &&
-        (item.status === 'New' || item.status === 'Update available' || item.status === 'Unchanged') &&
+        isRowSelectable(item) &&
         (item.templateType === 'react' ? !!item.manifest : !!item.html)
     );
 
@@ -494,24 +859,31 @@ export const WebsiteTemplatesPage: React.FC = () => {
 
     setImporting(true);
     try {
-      const payload = itemsToImport.map((i) => ({
-        path: i.path,
-        name: i.name,
-        description: i.description,
-        nicheTags: i.nicheTags,
-        html: i.html || '',
-        blobSha: i.blobSha || 'blob',
-        commitSha: i.commitSha || scanResult.headSha,
-        thumbnailDataUrl: i.thumbnailDataUrl,
-        templateType: i.templateType || 'html',
-        manifest: i.manifest,
-        previewUrl: i.previewUrl,
-      }));
+      const payload = itemsToImport.map((i) => buildImportPayloadItem(i, scanResult.headSha));
 
       const res = await importTemplatesFromGitHub(activeSource.id, payload);
+      const latestTemplates = await getWebsiteTemplates();
+      setTemplates(latestTemplates);
+      const sourcesList = await getTemplateSources();
+      setSources(sourcesList);
 
-      // Refresh data so it appears in Templates list and builder immediately
-      await loadData();
+      const newImportedMap: Record<string, string> = {};
+      itemsToImport.forEach((it, idx) => {
+        const matched = res.templates[idx] || res.templates.find((t) => t.source?.path === it.path);
+        if (matched) newImportedMap[it.path] = matched.id;
+      });
+      setImportedPaths((prev) => ({ ...prev, ...newImportedMap }));
+      setSelectedPaths(new Set());
+
+      setScanResult((prev) => {
+        if (!prev) return prev;
+        const nextResult: GitHubScanResult = {
+          ...prev,
+          items: reconcileScannedItemsWithTemplates(prev.items, activeSource.id, latestTemplates),
+        };
+        saveGitHubScanCache(buildGitHubScanCacheKey(activeSource), nextResult);
+        return nextResult;
+      });
 
       // Show success toast with clickable link to view the templates
       showToastWithLink(
@@ -519,13 +891,84 @@ export const WebsiteTemplatesPage: React.FC = () => {
         'View in Templates',
         () => setActiveTab('templates')
       );
-
-      // Re-run scan to update status badges to 'Unchanged'
-      runScan(activeSource);
     } catch (err: any) {
       showToast(`Import failed: ${err.message || 'Unknown error'}`);
     } finally {
       setImporting(false);
+    }
+  };
+
+  // Re-scan single template directly from its GitHub source to refresh manifest & groups
+  const handleRescanTemplate = async (t: WebsiteTemplate) => {
+    if (!t.source) return;
+    const src = sources.find((s) => s.id === t.source?.sourceId);
+    if (!src) {
+      showToast('Original GitHub source not found. Check the GitHub Sync tab.');
+      return;
+    }
+    if (isRateLimited) {
+      showToast(buildPlainRateLimitMessage(rateLimitInfo!.resetAt));
+      return;
+    }
+    setRescanningTemplateId(t.id);
+    try {
+      const result = await scanGitHubTemplateSource(src, templates, {
+        onRateLimitUpdate: handleRateLimitUpdate,
+      });
+      saveGitHubScanCache(buildGitHubScanCacheKey(src), result);
+      const matched =
+        result.items.find((i) => i.path === t.source?.path) ||
+        (t.templateType === 'react'
+          ? result.items.find((i) => i.templateType === 'react')
+          : undefined);
+
+      if (!matched || matched.status === 'Invalid' || matched.status === 'Missing in repo') {
+        setSelectedSourceId(src.id);
+        setScanResult(result);
+        setScanCacheMeta({ cachedAt: Date.now(), fromCache: false });
+        setActiveTab('sources');
+        showToast(matched?.validatorReason || 'Re-scan found issues; review details in GitHub Sync.');
+        return;
+      }
+
+      if (matched.requiresDomainConfirmation) {
+        setSelectedSourceId(src.id);
+        setScanResult(result);
+        setScanCacheMeta({ cachedAt: Date.now(), fromCache: false });
+        setActiveTab('sources');
+        showToast(`Confirm external preview host "${matched.previewHost || 'external'}" in GitHub Sync.`);
+        return;
+      }
+
+      if (matched.status === 'Unchanged') {
+        showToast(`"${t.name}" is already up to date with GitHub.`);
+        return;
+      }
+
+      await importTemplatesFromGitHub(src.id, [
+        {
+          path: matched.path,
+          name: matched.name,
+          description: matched.description,
+          nicheTags: matched.nicheTags,
+          html: matched.html || '',
+          blobSha: matched.blobSha || 'blob',
+          commitSha: matched.commitSha || result.headSha,
+          thumbnailDataUrl: matched.thumbnailDataUrl,
+          templateType: matched.templateType || 'html',
+          manifest: matched.manifest,
+          previewUrl: matched.previewUrl,
+        },
+      ]);
+      await loadData();
+      showToast(`Re-scanned "${t.name}" and updated template metadata & groups.`);
+    } catch (err: any) {
+      if (err instanceof GitHubRateLimitError) {
+        handleRateLimitUpdate(err.rateLimit);
+      }
+      showToast(err?.message || 'Failed to re-scan template.');
+    } finally {
+      setRescanningTemplateId(null);
     }
   };
 
@@ -678,8 +1121,40 @@ export const WebsiteTemplatesPage: React.FC = () => {
 
           {/* Templates Grid */}
           {loading ? (
-            <div className="p-12 text-center text-xs text-[#667085] bg-white rounded-2xl border border-black/5">
-              Loading templates...
+            <StudioCardGrid
+              minCardWidth={studioSettings.cardMinWidth ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth}
+            >
+              {Array.from({
+                length:
+                  studioSettings.maxConcurrentThumbnails ??
+                  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails,
+              }).map((_, idx) => (
+                <div
+                  key={`tpl-skel-${idx}`}
+                  className="bg-white rounded-[12px] border border-[#E5E7EB] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+                >
+                  <div className="p-3 space-y-2">
+                    <div className="h-3.5 w-2/3 rounded bg-[#F3F4F6] studio-shimmer" />
+                    <div className="h-3 w-1/2 rounded bg-[#F3F4F6] studio-shimmer" />
+                    <div className="h-2.5 w-3/4 rounded bg-[#F3F4F6] studio-shimmer" />
+                  </div>
+                  <div className="aspect-[16/10] w-full border-t border-[#E5E7EB] bg-[#F3F4F6] studio-shimmer" />
+                </div>
+              ))}
+            </StudioCardGrid>
+          ) : loadError ? (
+            <div className="p-10 text-center bg-white rounded-2xl border border-[#FECACA] space-y-3">
+              <AlertCircle size={32} className="mx-auto text-[#DC2626]" />
+              <div className="text-sm font-bold text-[#101828]">Could not load website templates</div>
+              <p className="text-xs text-[#667085] max-w-sm mx-auto">{loadError}</p>
+              <button
+                type="button"
+                onClick={loadData}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#101828] hover:bg-black text-white text-xs font-semibold cursor-pointer"
+              >
+                <RefreshCw size={13} />
+                <span>Retry</span>
+              </button>
             </div>
           ) : filteredTemplates.length === 0 ? (
             <div className="p-12 text-center bg-white rounded-2xl border border-black/5 space-y-3">
@@ -713,167 +1188,190 @@ export const WebsiteTemplatesPage: React.FC = () => {
               )}
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-              {filteredTemplates.map((t) => {
-                const sections = t.sections || [];
-                const variants = t.variants || [];
-                const source = t.source;
+            <StudioCardGrid
+              minCardWidth={
+                studioSettings.cardMinWidth ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth
+              }
+            >
+              {(() => {
+                const thumbEnabled =
+                  studioSettings.previewThumbnailsEnabled ??
+                  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.previewThumbnailsEnabled;
+                const thumbVpW =
+                  studioSettings.thumbnailViewportWidth ??
+                  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportWidth;
+                const thumbVpH =
+                  studioSettings.thumbnailViewportHeight ??
+                  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportHeight;
+                const maxConc =
+                  studioSettings.maxConcurrentThumbnails ??
+                  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails;
+                const rootMargin =
+                  studioSettings.intersectionRootMargin ??
+                  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.intersectionRootMargin;
+                const timeoutMs =
+                  studioSettings.thumbnailHandshakeTimeoutMs ??
+                  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailHandshakeTimeoutMs;
+                const resendMs =
+                  studioSettings.thumbnailResendDelayMs ??
+                  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailResendDelayMs;
+                const fallbackAccent =
+                  studioSettings.themeColorPresets?.[0] || DEFAULT_THEME_COLOR_PRESETS[0];
 
-                return (
-                  <div
-                    key={t.id}
-                    className="bg-white rounded-2xl border border-black/10 overflow-hidden shadow-2xs hover:shadow-sm transition-all flex flex-col justify-between"
-                  >
-                    <div>
-                      {/* Card Header & Provenance */}
-                      <div className="p-4 border-b border-black/5 flex items-start justify-between gap-3">
-                        <div className="space-y-1.5">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-bold text-sm text-[#0A0A0A]">{t.name}</span>
-                            <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-black/5 text-[#475467]">
-                              v{t.version}
-                            </span>
-                            {t.templateType === 'react' ? (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[#F0FDF4] text-[#16A34A] border border-[#BBF7D0]">
-                                <FileCode size={11} />
-                                <span>React</span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-black/5 text-[#475467]">
-                                <span>HTML</span>
-                              </span>
-                            )}
-                          </div>
+                return filteredTemplates.map((t) => {
+                  const isReact = t.templateType === 'react';
+                  const cleanName = stripTemplatePrefix(t.name) || t.name;
+                  const accentColor = getTemplateAccentColor(t, fallbackAccent);
+                  const syncBadge = resolveTemplateSyncBadge(t, cachedItemsBySourceId);
+                  const health = healthResults[t.id];
 
-                          {/* Provenance Badge */}
-                          <div>
-                            {source ? (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#EEF2F6] text-[#344054] text-[10px] font-medium border border-black/5">
-                                <FolderGit2 size={10} className="text-[#D92D50]" />
-                                <span>
-                                  GitHub: {source.path.split('/').pop()} @ {source.commitSha ? source.commitSha.slice(0, 7) : 'head'}
-                                </span>
-                              </span>
-                            ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F3F3F5] text-[#667085] text-[10px] font-medium border border-black/5">
-                                <span>Local (legacy)</span>
-                              </span>
-                            )}
-                          </div>
+                  const statusChip: StudioChip = syncBadge
+                    ? syncBadge
+                    : t.source
+                    ? { label: 'GitHub', tone: 'info' }
+                    : { label: 'Local', tone: 'neutral' };
 
-                          {/* React Template Health Check Probe */}
-                          {t.templateType === 'react' && t.previewUrl && (
-                            <div className="pt-1 flex items-center gap-2 flex-wrap">
-                              <button
-                                type="button"
-                                disabled={healthResults[t.id]?.status === 'testing'}
-                                onClick={() => handleCheckHealth(t)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold bg-white border border-black/10 hover:border-black/20 text-[#344054] cursor-pointer disabled:opacity-50 transition-all"
-                                title="Check OH_READY handshake in sandboxed iframe"
-                              >
-                                <Activity
-                                  size={10}
-                                  className={healthResults[t.id]?.status === 'testing' ? 'animate-spin text-[#D92D50]' : 'text-[#667085]'}
-                                />
-                                <span>{healthResults[t.id]?.status === 'testing' ? 'Checking health...' : 'Check health'}</span>
-                              </button>
-                              {healthResults[t.id] && (
-                                <span
-                                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
-                                    healthResults[t.id].status === 'healthy'
-                                      ? 'bg-[#E7F8EF] text-[#12B76A] border-[#A6F4C5]'
-                                      : healthResults[t.id].status === 'testing'
-                                      ? 'bg-[#FEF0C7] text-[#B54708] border-[#FEDF89]'
-                                      : 'bg-[#FEECEB] text-[#D92D50] border-[#FECDCA]'
-                                  }`}
-                                >
-                                  {healthResults[t.id].status === 'healthy' && <CheckCircle size={10} />}
-                                  <span>{healthResults[t.id].message}</span>
-                                </span>
-                              )}
-                            </div>
-                          )}
+                  const chips: StudioChip[] = [
+                    { label: isReact ? 'React' : 'HTML', tone: isReact ? 'success' : 'neutral' },
+                    { label: `v${t.version}`, tone: 'neutral' },
+                  ];
+                  if (health) {
+                    chips.push({
+                      label:
+                        health.status === 'healthy'
+                          ? 'Healthy'
+                          : health.status === 'testing'
+                          ? 'Checking...'
+                          : 'Unreachable',
+                      tone:
+                        health.status === 'healthy'
+                          ? 'success'
+                          : health.status === 'testing'
+                          ? 'warning'
+                          : 'danger',
+                    });
+                  }
 
-                          <p className="text-xs text-[#667085] line-clamp-2 leading-relaxed pt-0.5">
-                            {t.description || 'No description provided.'}
-                          </p>
-                        </div>
+                  const srcRecord = t.source
+                    ? sources.find((s) => s.id === t.source?.sourceId)
+                    : undefined;
+                  const githubUrl =
+                    srcRecord && t.source?.path
+                      ? `https://github.com/${srcRecord.owner}/${srcRecord.repo}/blob/${srcRecord.branch}/${t.source.path}`
+                      : undefined;
 
-                        <button
-                          type="button"
-                          onClick={() => setPreviewTemplate(t)}
-                          className="p-1.5 rounded-lg border border-black/10 text-[#475467] hover:bg-black/5 hover:text-[#0A0A0A] transition-all cursor-pointer shrink-0"
-                          title="Preview Template"
-                        >
-                          <Eye size={15} />
-                        </button>
-                      </div>
+                  const menuItems: StudioCardMenuItem[] = [
+                    {
+                      label: 'Edit metadata',
+                      icon: <Edit2 size={13} />,
+                      onClick: () => handleOpenEditMetadata(t),
+                    },
+                  ];
+                  if (t.source) {
+                    menuItems.push({
+                      label: rescanningTemplateId === t.id ? 'Re-scanning...' : 'Re-scan',
+                      icon: (
+                        <RefreshCw
+                          size={13}
+                          className={rescanningTemplateId === t.id ? 'animate-spin' : ''}
+                        />
+                      ),
+                      disabled: rescanningTemplateId === t.id,
+                      onClick: () => handleRescanTemplate(t),
+                    });
+                  }
+                  if (isReact && t.previewUrl) {
+                    menuItems.push({
+                      label: health?.status === 'testing' ? 'Checking health...' : 'Check health',
+                      icon: <Activity size={13} />,
+                      disabled: health?.status === 'testing',
+                      onClick: () => handleCheckHealth(t),
+                    });
+                  }
+                  menuItems.push({
+                    label: 'Duplicate',
+                    icon: <Copy size={13} />,
+                    onClick: () => handleDuplicate(t),
+                  });
+                  if (githubUrl) {
+                    menuItems.push({
+                      label: 'Open source on GitHub',
+                      icon: <ExternalLink size={13} />,
+                      href: githubUrl,
+                    });
+                  }
+                  menuItems.push({
+                    label: 'Remove',
+                    icon: <Trash2 size={13} />,
+                    destructive: true,
+                    onClick: () => setArchiveTarget(t),
+                  });
 
-                      {/* Niche Tags & Detected Sections */}
-                      <div className="p-4 space-y-3">
-                        <div className="flex flex-wrap gap-1.5">
-                          {(t.nicheTags || []).map((tag) => (
-                            <span
-                              key={tag}
-                              className="text-[10px] font-medium px-2 py-0.5 rounded bg-[#F2F4F7] text-[#344054]"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
+                  const tagsPreview =
+                    (t.nicheTags || []).slice(0, 2).join(' · ') ||
+                    (t.source ? t.source.path.split('/').pop() || 'Template' : 'Template');
 
-                        <div className="flex items-center gap-3 text-[11px] text-[#667085] pt-1">
-                          <span className="flex items-center gap-1">
-                            <Layers size={13} className="text-[#667085]" />
-                            <span>{sections.length > 0 ? `${sections.length} Sections` : 'Standard Layout'}</span>
+                  const htmlPreview = !isReact
+                    ? renderWebsiteTemplate(t.html, DUMMY_DETAILS, DUMMY_BRAND, {
+                        withRibbon: false,
+                      })
+                    : undefined;
+
+                  return (
+                    <StudioCard
+                      key={t.id}
+                      dataAttributes={{ 'data-studio-card': 'template', 'data-template-id': t.id }}
+                      title={cleanName}
+                      brandColor={accentColor}
+                      statusChip={statusChip}
+                      chips={chips}
+                      mutedLine={formatTemplateCardSpecLine(t)}
+                      highlighted={highlightedTemplateId === t.id}
+                      menuItems={menuItems}
+                      onOpen={() => setPreviewTemplate(t)}
+                      footerActionRow={
+                        <>
+                          <span className="text-[#6B7280] truncate" title={tagsPreview}>
+                            {tagsPreview}
                           </span>
-                          {variants.length > 0 && (
-                            <span className="flex items-center gap-1">
-                              <Sparkles size={13} className="text-[#D92D50]" />
-                              <span>{variants.length} Variant Group{variants.length > 1 ? 's' : ''}</span>
+                          {onUseTemplate ? (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onUseTemplate(t.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded bg-[#D92D50] hover:bg-[#C42447] text-white font-semibold cursor-pointer shrink-0"
+                            >
+                              <span>Use template</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] font-semibold text-[#111827] shrink-0">
+                              Preview
                             </span>
                           )}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Card Actions: Preview, Duplicate Metadata, Edit Metadata, Archive */}
-                    <div className="p-3 bg-[#FAFBFD] border-t border-black/5 flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEditMetadata(t)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-black/10 text-[#344054] hover:text-[#0A0A0A] hover:border-black/20 font-semibold transition-all cursor-pointer"
-                          title="Edit Template Metadata (name, description, tags)"
-                        >
-                          <Edit2 size={12} />
-                          <span>Edit</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDuplicate(t)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-black/10 text-[#344054] hover:text-[#0A0A0A] hover:border-black/20 font-semibold transition-all cursor-pointer"
-                          title="Duplicate Metadata"
-                        >
-                          <Copy size={12} />
-                          <span>Duplicate</span>
-                        </button>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleArchive(t)}
-                        className="p-1.5 rounded text-[#98A2B3] hover:text-[#D92D50] hover:bg-[#FEECEB] transition-all cursor-pointer"
-                        title="Archive Template"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                        </>
+                      }
+                      thumbnail={{
+                        mode: isReact ? 'react' : 'html',
+                        previewUrl: t.previewUrl || t.manifest?.previewUrl || '',
+                        config: isReact && t.manifest ? extractDefaultConfig(t.manifest) : undefined,
+                        html: htmlPreview,
+                        templateName: cleanName,
+                        accentColor,
+                        enabled: thumbEnabled,
+                        viewportWidth: thumbVpW,
+                        viewportHeight: thumbVpH,
+                        maxConcurrent: maxConc,
+                        rootMargin,
+                        handshakeTimeoutMs: timeoutMs,
+                        resendDelayMs: resendMs,
+                      }}
+                    />
+                  );
+                });
+              })()}
+            </StudioCardGrid>
           )}
         </div>
       )}
@@ -892,7 +1390,7 @@ export const WebsiteTemplatesPage: React.FC = () => {
                   <span>Configured GitHub Repositories</span>
                 </h2>
                 <p className="text-xs text-[#667085] mt-0.5">
-                  Public repositories containing single-file HTML templates under the configured directory.
+                  Public repositories containing a React template (oh-template.json at the repo root) or single-file HTML templates in the configured folder.
                 </p>
               </div>
 
@@ -925,7 +1423,7 @@ export const WebsiteTemplatesPage: React.FC = () => {
                     return (
                       <div
                         key={src.id}
-                        onClick={() => setSelectedSourceId(src.id)}
+                        onClick={() => handleSelectSource(src)}
                         className={`p-3.5 rounded-xl border transition-all cursor-pointer flex flex-col justify-between gap-2 ${
                           isSelected
                             ? 'bg-white border-[#D92D50] ring-1 ring-[#D92D50] shadow-xs'
@@ -943,7 +1441,7 @@ export const WebsiteTemplatesPage: React.FC = () => {
                           </div>
                           <div className="text-[11px] text-[#667085] flex items-center gap-1.5">
                             <GitBranch size={11} />
-                            <span>Folder: <code>{src.folder || 'templates'}</code></span>
+                            <span>Folder: <code>{src.folder || '(repo root)'}</code></span>
                           </div>
                         </div>
 
@@ -972,20 +1470,46 @@ export const WebsiteTemplatesPage: React.FC = () => {
 
                 {/* Scan Action Bar */}
                 {activeSource && (
-                  <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-black/5">
+                  <div className="pt-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-t border-black/5">
                     <div className="text-xs text-[#475467]">
-                      Active source: <strong>{activeSource.owner}/{activeSource.repo}</strong> (branch: <code>{activeSource.branch}</code>, folder: <code>{activeSource.folder || 'templates'}</code>)
+                      Active source: <strong>{activeSource.owner}/{activeSource.repo}</strong> (branch: <code>{activeSource.branch}</code>, folder: <code>{activeSource.folder || '(repo root)'}</code>)
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={scanning}
-                      onClick={() => runScan(activeSource)}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
-                    >
-                      <RefreshCw size={14} className={scanning ? 'animate-spin' : ''} />
-                      <span>{scanning ? 'Scanning Repository...' : 'Scan Repository'}</span>
-                    </button>
+                    <div className="flex flex-col sm:items-end gap-1.5">
+                      <button
+                        type="button"
+                        disabled={scanning || isRateLimited}
+                        onClick={() => runScan(activeSource, { force: true })}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                      >
+                        <RefreshCw size={14} className={scanning ? 'animate-spin' : ''} />
+                        <span>
+                          {scanning
+                            ? 'Scanning Repository...'
+                            : isRateLimited
+                            ? `Rate limited (${resetCountdownMinutes} min)`
+                            : 'Scan Repository'}
+                        </span>
+                      </button>
+
+                      <div className="text-[11px] text-[#667085] text-right">
+                        {rateLimitInfo ? (
+                          <span>
+                            GitHub requests left this hour: {rateLimitInfo.remaining} (resets at{' '}
+                            {formatGitHubResetTime(rateLimitInfo.resetAt)})
+                          </span>
+                        ) : (
+                          <span>
+                            GitHub requests left this hour: {GITHUB_UNAUTH_HOURLY_LIMIT} (React templates use 0 API requests)
+                          </span>
+                        )}
+                      </div>
+                      {isRateLimited && rateLimitInfo && (
+                        <div className="text-[11px] font-medium text-[#B42318]">
+                          Scan locked until reset ({resetCountdownMinutes} min remaining)
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -996,9 +1520,25 @@ export const WebsiteTemplatesPage: React.FC = () => {
           {scanError && (
             <div className="p-4 rounded-xl bg-[#FEECEB] border border-[#FECDCA] text-[#D92D50] text-xs flex items-start gap-2.5">
               <ShieldAlert size={16} className="shrink-0 mt-0.5" />
-              <div>
+              <div className="flex-1 space-y-1.5">
                 <div className="font-bold">Scan Failed</div>
-                <div className="mt-0.5 text-xs text-[#912018]">{scanError}</div>
+                <div className="text-xs text-[#912018]">{scanError.message}</div>
+                {scanError.details && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowScanErrorDetails((prev) => !prev)}
+                      className="text-[11px] font-semibold text-[#912018] underline hover:text-[#7A271A] cursor-pointer"
+                    >
+                      {showScanErrorDetails ? 'Hide details' : 'Show details'}
+                    </button>
+                    {showScanErrorDetails && (
+                      <div className="mt-1.5 p-2 rounded bg-white/70 border border-[#FECDCA] font-mono text-[11px] text-[#7A271A] break-all">
+                        {scanError.details}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -1008,15 +1548,53 @@ export const WebsiteTemplatesPage: React.FC = () => {
             <div className="bg-white rounded-2xl border border-black/10 overflow-hidden shadow-2xs space-y-4 p-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-black/5">
                 <div>
-                  <h3 className="text-sm font-bold text-[#0A0A0A] flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-[#0A0A0A] flex items-center gap-2 flex-wrap">
                     <span>Scan Results</span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-black/5 text-[#475467]">
                       Head: {scanResult.headSha.slice(0, 7)}
                     </span>
                   </h3>
-                  <p className="text-xs text-[#667085] mt-0.5">
-                    {scanResult.items.length} files found. Nothing is imported until you click "Import selected".
-                  </p>
+                  <div className="flex items-center gap-2.5 flex-wrap text-xs text-[#667085] mt-0.5">
+                    <span>
+                      {scanResult.items.length} files found. Nothing is imported until you click "Import selected".
+                    </span>
+                    {scanCacheMeta?.fromCache && (
+                      <span className="inline-flex items-center gap-2 text-[11px] text-[#475467]">
+                        <span>
+                          · Scanned {Math.max(0, Math.floor((nowMs - scanCacheMeta.cachedAt) / MS_PER_MINUTE))} min ago (cached)
+                        </span>
+                        {!confirmForceRescan ? (
+                          <button
+                            type="button"
+                            disabled={scanning || isRateLimited}
+                            onClick={() => setConfirmForceRescan(true)}
+                            className="font-semibold text-[#D92D50] hover:underline disabled:opacity-40 cursor-pointer"
+                          >
+                            Force rescan
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5">
+                            <span className="text-[#344054] font-medium">Rescan now?</span>
+                            <button
+                              type="button"
+                              disabled={scanning || isRateLimited}
+                              onClick={() => runScan(activeSource, { force: true })}
+                              className="font-bold text-[#D92D50] hover:underline cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmForceRescan(false)}
+                              className="text-[#667085] hover:underline cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        )}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -1028,17 +1606,33 @@ export const WebsiteTemplatesPage: React.FC = () => {
                     Select All Valid
                   </button>
 
-                  <button
-                    type="button"
-                    disabled={importing || selectedPaths.size === 0}
-                    onClick={handleImportSelected}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
-                  >
-                    <span>{importing ? 'Importing...' : `Import selected (${selectedPaths.size})`}</span>
-                    <ArrowRight size={13} />
-                  </button>
+                  {(() => {
+                    const activeSelectedCount = scanResult.items.filter(
+                      (item) => selectedPaths.has(item.path) && isRowSelectable(item)
+                    ).length;
+                    return (
+                      <button
+                        type="button"
+                        disabled={importing || activeSelectedCount === 0}
+                        onClick={handleImportSelected}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold transition-all shadow-xs disabled:opacity-50 cursor-pointer"
+                      >
+                        <span>
+                          {importing ? 'Importing...' : `Import selected (${activeSelectedCount})`}
+                        </span>
+                        <ArrowRight size={13} />
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
+
+              {(scanResult.ignoredHtmlCount ?? 0) > 0 && (
+                <p className="text-[11px] text-[#667085]">
+                  Ignored {scanResult.ignoredHtmlCount} HTML helper{' '}
+                  {scanResult.ignoredHtmlCount === 1 ? 'file' : 'files'} (test pages)
+                </p>
+              )}
 
               {scanResult.items.length === 0 ? (
                 <div className="p-6 bg-[#FAFBFD] rounded-xl border border-black/10 space-y-4">
@@ -1101,45 +1695,81 @@ export const WebsiteTemplatesPage: React.FC = () => {
                         <th className="py-2.5 px-3">File / Template</th>
                         <th className="py-2.5 px-3">Size</th>
                         <th className="py-2.5 px-3">Detected Name &amp; Tags</th>
-                        <th className="py-2.5 px-3">Status &amp; Validation</th>
+                        <th className="py-2.5 px-3">Status &amp; Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-black/5">
                       {scanResult.items.map((item) => {
-                        const isSelectable =
-                          item.status === 'New' ||
-                          item.status === 'Update available' ||
-                          item.status === 'Unchanged';
-                        const isChecked = selectedPaths.has(item.path);
+                        const justImportedId = importedPaths[item.path];
+                        const isJustImported = justImportedId !== undefined;
+                        const isSelectable = isRowSelectable(item);
+                        const isChecked = isSelectable && selectedPaths.has(item.path);
+                        const isRowImporting = importingPath === item.path;
 
-                        let statusBadge = null;
-                        if (item.status === 'New') {
-                          statusBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E7F8EF] text-[#12B76A] font-semibold border border-[#A6F4C5] text-[10px]">
-                              New
+                        const rawErrors =
+                          item.errors && item.errors.length > 0
+                            ? item.errors
+                            : item.validatorReason
+                            ? item.validatorReason.split('; ')
+                            : [];
+                        const groupedErrors = groupValidationErrorsByField(rawErrors);
+                        const isErrorExpanded = expandedErrorRows.has(item.path);
+                        const maxVisibleErrors = 5;
+                        const totalGroupedCount =
+                          groupedErrors.length > 1
+                            ? groupedErrors.length
+                            : groupedErrors[0]?.messages.length || 0;
+                        const visibleErrorGroups =
+                          groupedErrors.length > 1
+                            ? isErrorExpanded
+                              ? groupedErrors
+                              : groupedErrors.slice(0, maxVisibleErrors)
+                            : groupedErrors.map((g) => ({
+                                ...g,
+                                messages: isErrorExpanded
+                                  ? g.messages
+                                  : g.messages.slice(0, maxVisibleErrors),
+                              }));
+                        const hasOverflowErrors = totalGroupedCount > maxVisibleErrors;
+                        const fullErrorsPlainText = groupedErrors
+                          .map((g) => `${g.field}: ${g.messages.join(' | ')}`)
+                          .join('\n');
+
+                        let statusLabel: React.ReactNode = null;
+                        if (isJustImported) {
+                          statusLabel = (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#12B76A]">
+                              <CheckCircle2 size={12} />
+                              <span>Imported</span>
+                            </span>
+                          );
+                        } else if (item.status === 'New') {
+                          statusLabel = (
+                            <span className="text-[11px] font-semibold text-[#12B76A]">
+                              Valid (New)
                             </span>
                           );
                         } else if (item.status === 'Update available') {
-                          statusBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEF0C7] text-[#B54708] font-semibold border border-[#FEDF89] text-[10px]">
+                          statusLabel = (
+                            <span className="text-[11px] font-semibold text-[#B54708]">
                               Update available (v{item.existingVersion} → v{(item.existingVersion || 1) + 1})
                             </span>
                           );
                         } else if (item.status === 'Unchanged') {
-                          statusBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F2F4F7] text-[#475467] font-medium border border-black/5 text-[10px]">
-                              Unchanged (v{item.existingVersion})
+                          statusLabel = (
+                            <span className="text-[11px] font-medium text-[#475467]">
+                              Up to date{item.existingVersion ? ` (v${item.existingVersion})` : ''}
                             </span>
                           );
                         } else if (item.status === 'Missing in repo') {
-                          statusBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F8F9FA] text-[#475467] font-medium border border-black/10 text-[10px]">
+                          statusLabel = (
+                            <span className="text-[11px] font-medium text-[#667085]">
                               Missing in repo
                             </span>
                           );
                         } else if (item.status === 'Invalid') {
-                          statusBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FEECEB] text-[#D92D50] font-semibold border border-[#FECDCA] text-[10px]">
+                          statusLabel = (
+                            <span className="text-[11px] font-semibold text-[#D92D50]">
                               Invalid
                             </span>
                           );
@@ -1189,26 +1819,99 @@ export const WebsiteTemplatesPage: React.FC = () => {
                             <td className="py-2.5 px-3">
                               <div className="font-medium text-[#101828]">{item.name}</div>
                               {item.nicheTags.length > 0 && (
-                                <div className="flex flex-wrap gap-1 mt-0.5">
-                                  {item.nicheTags.map((tag) => (
-                                    <span
-                                      key={tag}
-                                      className="text-[9px] px-1.5 py-0.2 rounded bg-black/5 text-[#475467]"
-                                    >
-                                      {tag}
-                                    </span>
-                                  ))}
+                                <div className="text-[10px] text-[#667085] mt-0.5">
+                                  {item.nicheTags.join(' · ')}
                                 </div>
                               )}
                             </td>
                             <td className="py-2.5 px-3">
-                              <div className="space-y-1">
-                                {statusBadge}
-                                {item.validatorReason && (
-                                  <div className="text-[10px] text-[#D92D50] leading-snug">
-                                    {item.validatorReason}
+                              <div className="space-y-1.5">
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <div>{statusLabel}</div>
+
+                                  {isJustImported ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenImportedTemplate(justImportedId)}
+                                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D92D50] hover:underline cursor-pointer"
+                                    >
+                                      <span>Open template</span>
+                                      <ArrowRight size={11} />
+                                    </button>
+                                  ) : item.status === 'New' ? (
+                                    <button
+                                      type="button"
+                                      disabled={importing || isRowImporting}
+                                      onClick={() => handleImportSingleRow(item)}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-[11px] font-bold transition-all shadow-2xs disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <span>{isRowImporting ? 'Importing...' : 'Import'}</span>
+                                    </button>
+                                  ) : item.status === 'Update available' ? (
+                                    <button
+                                      type="button"
+                                      disabled={importing || isRowImporting}
+                                      onClick={() => handleImportSingleRow(item)}
+                                      className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-[11px] font-bold transition-all shadow-2xs disabled:opacity-50 cursor-pointer"
+                                    >
+                                      <span>{isRowImporting ? 'Updating...' : 'Update'}</span>
+                                    </button>
+                                  ) : null}
+                                </div>
+
+                                {groupedErrors.length > 0 && (
+                                  <div className="rounded-lg bg-[#FEECEB]/60 border border-[#FECDCA] p-2 space-y-1.5">
+                                    <div className="space-y-1">
+                                      {visibleErrorGroups.map((group) => (
+                                        <div key={group.field} className="text-[11px] leading-snug">
+                                          <span className="font-mono font-semibold text-[#912018]">
+                                            {group.field}
+                                          </span>
+                                          <span className="text-[#B42318]">
+                                            {': '}
+                                            {group.messages.join(' • ')}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                    <div className="flex items-center gap-3 pt-1 border-t border-[#FECDCA]/70">
+                                      {hasOverflowErrors && (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setExpandedErrorRows((prev) => {
+                                              const next = new Set(prev);
+                                              if (next.has(item.path)) next.delete(item.path);
+                                              else next.add(item.path);
+                                              return next;
+                                            });
+                                          }}
+                                          className="text-[10px] font-semibold text-[#912018] hover:underline cursor-pointer"
+                                        >
+                                          {isErrorExpanded ? 'Show fewer' : `Show all (${totalGroupedCount})`}
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => copyToClipboard(fullErrorsPlainText, `err:${item.path}`)}
+                                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#475467] hover:text-[#101828] cursor-pointer"
+                                      >
+                                        {copiedKey === `err:${item.path}` ? (
+                                          <>
+                                            <Check size={10} className="text-[#12B76A]" />
+                                            <span className="text-[#12B76A]">Copied</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Copy size={10} />
+                                            <span>Copy errors</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
                                   </div>
                                 )}
+
                                 {item.warnings && item.warnings.length > 0 && (
                                   <div className="text-[10px] text-amber-800 bg-amber-50 p-1.5 rounded border border-amber-200 leading-snug space-y-0.5 mt-1">
                                     {item.warnings.map((w, wIdx) => (
@@ -1219,7 +1922,7 @@ export const WebsiteTemplatesPage: React.FC = () => {
                                     ))}
                                   </div>
                                 )}
-                                {item.requiresDomainConfirmation && item.previewHost && (
+                                {item.requiresDomainConfirmation && item.previewHost && !isJustImported && (
                                   <label className="flex items-center gap-1.5 text-[10px] text-[#B54708] bg-[#FEF0C7] p-1.5 rounded border border-[#FEDF89] mt-1 cursor-pointer">
                                     <input
                                       type="checkbox"
@@ -1274,7 +1977,7 @@ export const WebsiteTemplatesPage: React.FC = () => {
 └── package.json`}
                 </pre>
                 <p className="text-[11px] text-[#667085]">
-                  React templates must have <code>oh-template.json</code> at root. The preview URL must respond with <code>OH_READY</code> via postMessage.
+                  React templates must have <code>oh-template.json</code> at root (up to 200 fields, 20 lists, 30 groups). The preview URL must respond with <code>OH_READY</code> via postMessage.
                 </p>
               </div>
 
@@ -1454,17 +2157,12 @@ export const WebsiteTemplatesPage: React.FC = () => {
                     required
                     placeholder="e.g. openhours/templates or https://github.com/owner/repo"
                     value={sourceRepoInput}
-                    onBlur={() => {
-                      if (sourceRepoInput.trim()) {
-                        handleDetectBranch(sourceRepoInput);
-                      }
-                    }}
                     onChange={(e) => setSourceRepoInput(e.target.value)}
                     className="flex-1 px-3 py-2 text-xs rounded-lg border border-black/10 focus:border-[#D92D50] focus:ring-1 focus:ring-[#D92D50] focus:outline-none"
                   />
                   <button
                     type="button"
-                    disabled={detectingBranch || !sourceRepoInput.trim()}
+                    disabled={detectingBranch || isRateLimited || !sourceRepoInput.trim()}
                     onClick={() => handleDetectBranch(sourceRepoInput)}
                     className="px-2.5 py-1.5 rounded-lg border border-black/10 hover:bg-black/5 text-xs text-[#344054] font-medium disabled:opacity-40 cursor-pointer shrink-0"
                     title="Detect default branch"
@@ -1681,13 +2379,28 @@ export const WebsiteTemplatesPage: React.FC = () => {
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setPreviewTemplate(null)}
-                className="p-1 rounded-lg hover:bg-black/5 text-[#667085] hover:text-[#101828] transition-all cursor-pointer"
-              >
-                <X size={18} />
-              </button>
+              <div className="flex items-center gap-2">
+                {onUseTemplate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetId = previewTemplate.id;
+                      setPreviewTemplate(null);
+                      onUseTemplate(targetId);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold cursor-pointer"
+                  >
+                    Use template
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewTemplate(null)}
+                  className="p-1 rounded-lg hover:bg-black/5 text-[#667085] hover:text-[#101828] transition-all cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
             </div>
 
             {/* Sandboxed iframe container */}
@@ -1717,6 +2430,54 @@ export const WebsiteTemplatesPage: React.FC = () => {
                   />
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================== */}
+      {/* MODAL: CONFIRM REMOVE / ARCHIVE TEMPLATE                       */}
+      {/* ============================================================== */}
+      {archiveTarget && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-black/10 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#101828]">
+                  Remove &ldquo;{stripTemplatePrefix(archiveTarget.name) || archiveTarget.name}&rdquo;?
+                </h3>
+                <p className="text-xs text-[#667085] mt-1">
+                  This archives the template so it no longer appears in Website Studio. Existing projects created from it remain intact.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={archivingTemplate}
+                onClick={() => setArchiveTarget(null)}
+                className="p-1 text-gray-400 hover:text-black rounded-lg cursor-pointer"
+                aria-label="Close remove dialog"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-black/5">
+              <button
+                type="button"
+                disabled={archivingTemplate}
+                onClick={() => setArchiveTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-black/10 text-[#344054] hover:bg-black/5 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={archivingTemplate}
+                onClick={handleConfirmArchive}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#D92D50] hover:bg-[#C42447] text-white cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <Trash2 size={13} />
+                <span>{archivingTemplate ? 'Removing...' : 'Remove template'}</span>
+              </button>
             </div>
           </div>
         </div>

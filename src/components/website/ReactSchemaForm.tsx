@@ -1,37 +1,43 @@
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Sparkles,
-  Copy,
-  Plus,
-  Trash2,
-  ChevronUp,
-  ChevronDown,
-  Upload,
-  Image as ImageIcon,
   AlertTriangle,
   Check,
   CheckCircle2,
-  Shuffle,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Image as ImageIcon,
   Lock,
-  Unlock,
+  Plus,
   Search,
+  Shuffle,
+  Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
 import {
-  getNestedValue,
-  setNestedValue,
   applyClientRecordToConfig,
-  isStringArrayList,
+  findPairedAltField,
   getManifestFieldDefault,
+  getNestedValue,
+  getTextFormatSoftWarning,
+  isManifestFieldFilled,
+  isStringArrayList,
   normalizeToNestedConfig,
+  resolveImagePreviewSrc,
+  resolveManifestSections,
+  setNestedValue,
+  validateImageUrlOrPath,
 } from '../../lib/reactTemplateManifest.ts';
 import { calculateContrastRatio } from '../../lib/templateEngine.ts';
+import { useAuth } from '../../context/AuthContext.tsx';
+import { normalizeRole } from '../../config/navigation.ts';
 import {
   Client,
-  WebsiteProject,
-  ReactTemplateManifest,
   ManifestField,
   ManifestListField,
+  ReactTemplateManifest,
+  WebsiteProject,
 } from '../../types/index.ts';
 
 export interface ReactSchemaFormProps {
@@ -54,42 +60,8 @@ export interface ReactSchemaFormProps {
   projects?: WebsiteProject[];
   currentProjectId?: string;
   currentTemplateId?: string;
-}
-
-/**
- * Extracts a prefix group key for grouping fields:
- * E.g. details.hero, details.work, details.footer, contact, brand, assets
- */
-export function getFieldPrefixKey(key: string): string {
-  const k = key.toLowerCase();
-  const knownPrefixes = [
-    'details.hero',
-    'details.work',
-    'details.footer',
-    'details.about',
-    'details.services',
-    'details.pricing',
-    'details.contact',
-    'details.faq',
-    'details.team',
-    'contact',
-    'brand',
-    'assets',
-    'layout',
-  ];
-  for (const p of knownPrefixes) {
-    if (k.startsWith(p + '.') || k === p) {
-      return p;
-    }
-  }
-  const parts = key.split('.');
-  if (parts.length > 2 && parts[0].toLowerCase() === 'details') {
-    return `${parts[0]}.${parts[1]}`.toLowerCase();
-  }
-  if (parts.length > 1) {
-    return parts[0].toLowerCase();
-  }
-  return 'general';
+  isAdmin?: boolean;
+  presetColors?: string[];
 }
 
 export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
@@ -105,68 +77,162 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
   client,
   projectTitle,
   onProjectTitleChange,
+  isAdmin: isAdminProp,
+  presetColors,
 }) => {
+  const { profile } = useAuth();
+  const isAdmin = isAdminProp ?? normalizeRole(profile?.role) === 'Admin';
+
   const [activeGroup, setActiveGroup] = useState<string>('all');
   const [copiedFromClient, setCopiedFromClient] = useState(false);
   const [lockedBrand, setLockedBrand] = useState(false);
   const [lockedSections, setLockedSections] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [expandedListItems, setExpandedListItems] = useState<Record<string, boolean>>({});
+  const [showTechnicalKeys, setShowTechnicalKeys] = useState(false);
+  const [brokenImages, setBrokenImages] = useState<Record<string, string>>({});
 
-  // Filter fields by label (and key)
-  const filteredFields = useMemo(() => {
-    if (!searchQuery.trim()) return manifest.fields;
-    const q = searchQuery.toLowerCase().trim();
-    return manifest.fields.filter(
-      (f) =>
-        f.label.toLowerCase().includes(q) ||
-        f.key.toLowerCase().includes(q) ||
-        (f.description && f.description.toLowerCase().includes(q))
-    );
-  }, [manifest.fields, searchQuery]);
+  // Resolve ordered manifest sections (top-level color fields excluded -> edited via Theme colours header button)
+  const resolvedSections = useMemo(
+    () => resolveManifestSections(manifest, { excludeColorFields: true }),
+    [manifest]
+  );
 
-  // Filter dynamic lists when searching
-  const filteredLists = useMemo(() => {
-    const lists = manifest.lists || [];
-    if (!searchQuery.trim()) return lists;
-    const q = searchQuery.toLowerCase().trim();
-    return lists.filter(
-      (lst) =>
-        lst.label.toLowerCase().includes(q) ||
-        lst.key.toLowerCase().includes(q) ||
-        lst.itemFields.some(
-          (f) => f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q)
-        )
-    );
-  }, [manifest.lists, searchQuery]);
+  // Total searchable fields count (excluding top-level colors edited in header)
+  const totalDetailsFieldCount = useMemo(
+    () =>
+      resolvedSections.reduce(
+        (acc, sec) => acc + sec.fields.length + sec.lists.length,
+        0
+      ),
+    [resolvedSections]
+  );
 
-  // Group fields into collapsible sections by key prefix
-  const prefixSections = useMemo(() => {
-    const map = new Map<string, ManifestField[]>();
-    filteredFields.forEach((field: ManifestField) => {
-      const groupKey = getFieldPrefixKey(field.key);
-      if (!map.has(groupKey)) {
-        map.set(groupKey, []);
-      }
-      map.get(groupKey)!.push(field);
-    });
-    return Array.from(map.entries());
-  }, [filteredFields]);
+  // Filter sections by search query (label & help text; technical key only when Admin toggle ON)
+  const filteredSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return resolvedSections;
 
-  // Collapsed state: collapsed by default except the first (index 0)
-  const isSectionCollapsed = (sectionKey: string, index: number) => {
-    if (searchQuery.trim()) return false; // Expand all matching during search
-    if (collapsedSections[sectionKey] !== undefined) {
-      return collapsedSections[sectionKey];
+    return resolvedSections
+      .map((sec) => {
+        const groupMatches =
+          sec.label.toLowerCase().includes(q) ||
+          (sec.description ? sec.description.toLowerCase().includes(q) : false) ||
+          (showTechnicalKeys && sec.id.toLowerCase().includes(q));
+
+        if (groupMatches) return sec;
+
+        const matchingFields = sec.fields.filter((f) => {
+          const helpText = f.help || f.description || '';
+          return (
+            f.label.toLowerCase().includes(q) ||
+            helpText.toLowerCase().includes(q) ||
+            (showTechnicalKeys && f.key.toLowerCase().includes(q))
+          );
+        });
+
+        // Also keep paired alt field if its parent image matched, or keep image if alt matched
+        const fieldSet = new Set(matchingFields.map((f) => f.key));
+        sec.fields.forEach((f) => {
+          if (f.type === 'image') {
+            const paired = findPairedAltField(f, sec.fields);
+            if (paired) {
+              if (fieldSet.has(f.key) && !fieldSet.has(paired.key)) {
+                matchingFields.push(paired);
+                fieldSet.add(paired.key);
+              } else if (fieldSet.has(paired.key) && !fieldSet.has(f.key)) {
+                matchingFields.push(f);
+                fieldSet.add(f.key);
+              }
+            }
+          }
+        });
+
+        const matchingLists = sec.lists.filter((lst) => {
+          const listHelp = lst.help || lst.description || '';
+          return (
+            lst.label.toLowerCase().includes(q) ||
+            listHelp.toLowerCase().includes(q) ||
+            (showTechnicalKeys && lst.key.toLowerCase().includes(q)) ||
+            lst.itemFields.some((sf) => {
+              const sfHelp = sf.help || sf.description || '';
+              return (
+                sf.label.toLowerCase().includes(q) ||
+                sfHelp.toLowerCase().includes(q) ||
+                (showTechnicalKeys && sf.key.toLowerCase().includes(q))
+              );
+            })
+          );
+        });
+
+        return {
+          ...sec,
+          fields: matchingFields,
+          lists: matchingLists,
+        };
+      })
+      .filter((sec) => sec.fields.length > 0 || sec.lists.length > 0);
+  }, [resolvedSections, searchQuery, showTechnicalKeys]);
+
+  const totalMatchingCount = useMemo(
+    () =>
+      filteredSections.reduce(
+        (acc, sec) => acc + sec.fields.length + sec.lists.length,
+        0
+      ),
+    [filteredSections]
+  );
+
+  // Collapsed state: collapsed by default except the first (index 0); expanded when searching or viewing single chip
+  const isSectionCollapsed = (sectionId: string, index: number) => {
+    if (searchQuery.trim() || activeGroup !== 'all') return false;
+    if (collapsedSections[sectionId] !== undefined) {
+      return collapsedSections[sectionId];
     }
     return index > 0;
   };
 
-  const toggleSection = (sectionKey: string, index: number) => {
+  const toggleSection = (sectionId: string, index: number) => {
     setCollapsedSections((prev) => ({
       ...prev,
-      [sectionKey]: !isSectionCollapsed(sectionKey, index),
+      [sectionId]: !isSectionCollapsed(sectionId, index),
     }));
+  };
+
+  // List helpers
+  const getInitialListValue = (lst: ManifestListField): any[] => {
+    const existing = getNestedValue(config, lst.key);
+    if (Array.isArray(existing)) return existing;
+    if (manifest.defaultConfig) {
+      const defList = getNestedValue(normalizeToNestedConfig(manifest.defaultConfig), lst.key);
+      if (Array.isArray(defList)) return defList;
+    }
+    return [];
+  };
+
+  // Compute section filled indicator ("X of Y filled")
+  const getSectionFilledCounts = (fields: ManifestField[], lists: ManifestListField[]) => {
+    const total = fields.length + lists.length;
+    let filled = 0;
+
+    fields.forEach((field) => {
+      const currentVal = getNestedValue(config, field.key);
+      const manifestDef = getManifestFieldDefault(field, manifest);
+      const effectiveVal = currentVal !== undefined ? currentVal : manifestDef;
+      if (isManifestFieldFilled(field, effectiveVal)) {
+        filled += 1;
+      }
+    });
+
+    lists.forEach((lst) => {
+      const items = getInitialListValue(lst);
+      if (items.length > 0) {
+        filled += 1;
+      }
+    });
+
+    return { filled, total };
   };
 
   // Handle single field change
@@ -175,63 +241,6 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
     const updated = setNestedValue(base, key, value);
     onFieldTouched?.(key);
     onChange(updated);
-  };
-
-  // Handle image upload and resize to max 1600px, writing to caller's onChangeVal callback
-  const handleImageUpload = (
-    file: File,
-    onChangeVal: (val: any) => void,
-    maxSizeBytes = 2 * 1024 * 1024
-  ) => {
-    const validTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp'];
-    if (!validTypes.includes(file.type)) {
-      alert('Please upload a valid PNG, JPG, or WebP image file.');
-      return;
-    }
-
-    if (file.size > maxSizeBytes * 2) {
-      alert(`File is too large. Maximum raw file size is ${(maxSizeBytes * 2 / (1024 * 1024)).toFixed(1)} MB.`);
-      return;
-    }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const dataUrl = e.target?.result as string;
-      const img = new Image();
-      img.onload = () => {
-        const MAX_DIM = 1600;
-        let width = img.width;
-        let height = img.height;
-
-        if (width > MAX_DIM || height > MAX_DIM) {
-          if (width > height) {
-            height = Math.round((height * MAX_DIM) / width);
-            width = MAX_DIM;
-          } else {
-            width = Math.round((width * MAX_DIM) / height);
-            height = MAX_DIM;
-          }
-        }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, width, height);
-          const mime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-          const resizedDataUrl = canvas.toDataURL(mime, 0.88);
-          onChangeVal(resizedDataUrl);
-        } else {
-          onChangeVal(dataUrl);
-        }
-      };
-      img.onerror = () => {
-        onChangeVal(dataUrl);
-      };
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
   };
 
   // Copy values from client record
@@ -250,29 +259,22 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
     setTimeout(() => setCopiedFromClient(false), 2000);
   };
 
-  // Shuffle action on layout & brand values
+  // Shuffle action on layout & configured preset colours (no hardcoded palette list)
   const handleShuffle = () => {
     let updated = normalizeToNestedConfig(config);
 
-    if (!lockedBrand) {
-      const palettes = [
-        { primary: '#D92D50', secondary: '#101828' },
-        { primary: '#0E7090', secondary: '#0F172A' },
-        { primary: '#15803D', secondary: '#1C1917' },
-        { primary: '#6366F1', secondary: '#09090B' },
-        { primary: '#B45309', secondary: '#18181B' },
-        { primary: '#2563EB', secondary: '#0F172A' },
-      ];
-      const pick = palettes[Math.floor(Math.random() * palettes.length)];
-      updated = setNestedValue(updated, 'brand.primaryColor', pick.primary);
-      updated = setNestedValue(updated, 'brand.secondaryColor', pick.secondary);
-      onFieldTouched?.('brand.primaryColor');
-      onFieldTouched?.('brand.secondaryColor');
+    if (!lockedBrand && Array.isArray(presetColors) && presetColors.length > 0) {
+      const colorFields = (manifest.fields || []).filter((f) => f.type === 'color');
+      colorFields.forEach((cf) => {
+        const pick = presetColors[Math.floor(Math.random() * presetColors.length)];
+        updated = setNestedValue(updated, cf.key, pick);
+        onFieldTouched?.(cf.key);
+      });
     }
 
     if (!lockedSections && manifest.variants) {
       manifest.variants.forEach((v: any) => {
-        if (v.options.length > 0) {
+        if (Array.isArray(v.options) && v.options.length > 0) {
           const opt = v.options[Math.floor(Math.random() * v.options.length)];
           updated = setNestedValue(updated, `layout.${v.group}`, opt);
           onFieldTouched?.(`layout.${v.group}`);
@@ -283,17 +285,6 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
     onChange(updated);
   };
 
-  // List management helpers
-  const getInitialListValue = (lst: ManifestListField): any[] => {
-    const existing = getNestedValue(config, lst.key);
-    if (Array.isArray(existing)) return existing;
-    if (manifest.defaultConfig) {
-      const defList = getNestedValue(normalizeToNestedConfig(manifest.defaultConfig), lst.key);
-      if (Array.isArray(defList)) return defList;
-    }
-    return [];
-  };
-
   const handleAddListItem = (lst: ManifestListField, maxItems = 20) => {
     const listKey = lst.key;
     const currentList = getInitialListValue(lst);
@@ -302,7 +293,8 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
     const base = normalizeToNestedConfig(config);
 
     if (isStringArrayList(lst)) {
-      const defaultValue = lst.itemFields[0]?.defaultValue !== undefined ? String(lst.itemFields[0].defaultValue) : '';
+      const defaultValue =
+        lst.itemFields[0]?.defaultValue !== undefined ? String(lst.itemFields[0].defaultValue) : '';
       const updatedList = [...currentList, defaultValue];
       const updated = setNestedValue(base, listKey, updatedList);
       onFieldTouched?.(listKey);
@@ -327,10 +319,15 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
       newItem = setNestedValue(newItem, f.key, itemDefault);
     });
 
+    const newIndex = currentList.length;
     const updatedList = [...currentList, newItem];
     const updated = setNestedValue(base, listKey, updatedList);
     onFieldTouched?.(listKey);
     onChange(updated);
+    setExpandedListItems((prev) => ({
+      ...prev,
+      [`${lst.key}::${newIndex}`]: true,
+    }));
   };
 
   const handleStringItemChange = (lst: ManifestListField, index: number, val: string) => {
@@ -375,9 +372,10 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
     val: any
   ) => {
     const currentList = [...getInitialListValue(lst)];
-    const existingItem = currentList[itemIndex] && typeof currentList[itemIndex] === 'object'
-      ? { ...currentList[itemIndex] }
-      : {};
+    const existingItem =
+      currentList[itemIndex] && typeof currentList[itemIndex] === 'object'
+        ? { ...currentList[itemIndex] }
+        : {};
     currentList[itemIndex] = setNestedValue(existingItem, fieldKey, val);
 
     const base = normalizeToNestedConfig(config);
@@ -386,12 +384,19 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
     onChange(updated);
   };
 
-  // Render a field input
+  // Render an individual field input (image field supports paired alt-text directly underneath)
   const renderFieldInput = (
     field: ManifestField,
     value: any,
     onChangeVal: (val: any) => void,
-    fallbackDefault?: any
+    fallbackDefault?: any,
+    pairedAltContext?: {
+      altField: ManifestField;
+      altValue: any;
+      altDefault?: any;
+      onChangeAlt: (val: any) => void;
+    },
+    imageInstanceKey?: string
   ) => {
     const resolvedDefault = fallbackDefault !== undefined ? fallbackDefault : field.defaultValue;
     const val = value !== undefined ? value : resolvedDefault !== undefined ? resolvedDefault : '';
@@ -456,7 +461,6 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
       case 'select': {
         const optionsList = Array.isArray(field.options) ? field.options : [];
         if (optionsList.length === 0) {
-          // Warning fallback: render text input when options is missing
           return (
             <div className="relative">
               <input
@@ -532,7 +536,9 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
             {lowContrast && (
               <p className="text-[10px] text-amber-700 flex items-center gap-1">
                 <AlertTriangle size={11} />
-                <span>Low contrast on white background ({contrastRatio.toFixed(1)}:1, recommended &ge; 4.5:1)</span>
+                <span>
+                  Low contrast on white background ({contrastRatio.toFixed(1)}:1, recommended &ge; 4.5:1)
+                </span>
               </p>
             )}
           </div>
@@ -541,97 +547,460 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
 
       case 'image': {
         const imgStr = typeof val === 'string' ? val : '';
-        const isDataUrl = imgStr.startsWith('data:image/');
+        const validationError = validateImageUrlOrPath(imgStr);
+        const previewSrc = resolveImagePreviewSrc(imgStr, manifest.previewUrl);
+        const cacheKey = imageInstanceKey || field.key;
+        const imageLoadFailed = Boolean(previewSrc && brokenImages[cacheKey] === previewSrc);
+
+        const altField = pairedAltContext?.altField;
+        const altValRaw =
+          pairedAltContext?.altValue !== undefined
+            ? pairedAltContext.altValue
+            : pairedAltContext?.altDefault ?? altField?.defaultValue ?? '';
+        const altHelp = altField ? altField.help || altField.description : undefined;
 
         return (
-          <div className="space-y-2">
-            {imgStr && (
-              <div className="relative inline-block border border-black/15 rounded-xl overflow-hidden bg-black/5 max-w-[200px] max-h-[120px]">
-                <img
-                  src={imgStr}
-                  alt={field.label}
-                  className="max-h-[120px] w-auto object-contain"
-                />
-                <button
-                  type="button"
-                  onClick={() => onChangeVal('')}
-                  className="absolute top-1 right-1 p-1 bg-black/70 hover:bg-black text-white rounded-full transition-colors cursor-pointer"
-                  title="Remove image"
-                >
-                  <Trash2 size={11} />
-                </button>
-              </div>
-            )}
-            <div className="flex items-center gap-2 flex-wrap">
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0A0A0A] hover:bg-black/80 text-white text-xs font-bold transition-all cursor-pointer shadow-2xs">
-                <Upload size={13} />
-                <span>{imgStr ? 'Replace Image' : 'Upload Image'}</span>
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handleImageUpload(file, onChangeVal, field.maxSizeBytes);
-                    e.target.value = '';
-                  }}
-                  className="hidden"
-                />
-              </label>
-              <span className="text-[10px] text-[#6B6B6B]">
-                Max {((field.maxSizeBytes || 2 * 1024 * 1024) / (1024 * 1024)).toFixed(0)} MB
-              </span>
-            </div>
-            {!isDataUrl && (
-              <div className="relative">
-                <input
-                  type="text"
-                  value={imgStr}
-                  onChange={(e) => onChangeVal(e.target.value)}
-                  placeholder="Or paste https:// image URL..."
-                  className="w-full px-3 py-1.5 pr-7 bg-white rounded-xl border border-black/15 text-[11px] text-[#0A0A0A] focus:outline-none focus:border-[#D92D50]"
-                />
-                {imgStr.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => onChangeVal('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-[#9CA3AF] hover:text-[#111827] cursor-pointer"
-                    title="Clear image URL"
-                  >
-                    <X size={11} />
-                  </button>
+          <div className="space-y-2.5 p-3 rounded-xl bg-[#FAFBFD] border border-black/10">
+            <div className="flex items-start gap-3">
+              {/* Small live thumbnail with graceful fallback */}
+              <div className="w-16 h-16 rounded-lg border border-black/10 bg-white overflow-hidden flex items-center justify-center shrink-0">
+                {previewSrc && !imageLoadFailed ? (
+                  <img
+                    src={previewSrc}
+                    alt={String(altValRaw || field.label)}
+                    onError={() =>
+                      setBrokenImages((prev) => ({
+                        ...prev,
+                        [cacheKey]: previewSrc,
+                      }))
+                    }
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <ImageIcon size={18} className="text-[#9CA3AF]" />
                 )}
+              </div>
+
+              <div className="flex-1 min-w-0 space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={imgStr}
+                    onChange={(e) => onChangeVal(e.target.value)}
+                    placeholder={field.placeholder || 'https://... or /images/photo.jpg'}
+                    className={`flex-1 px-3 py-2 bg-white rounded-xl border text-xs text-[#0A0A0A] focus:outline-none ${
+                      validationError
+                        ? 'border-[#B42318] focus:border-[#B42318]'
+                        : 'border-black/15 focus:border-[#D92D50]'
+                    }`}
+                  />
+                  {imgStr.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onChangeVal('')}
+                      className="px-2.5 py-2 rounded-xl border border-black/15 bg-white hover:bg-black/5 text-[11px] font-semibold text-[#344054] shrink-0 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {validationError ? (
+                  <p className="text-[11px] font-medium text-[#B42318]">{validationError}</p>
+                ) : imageLoadFailed ? (
+                  <p className="text-[11px] text-[#667085]">
+                    Preview image could not be loaded in this view, but your link is kept.
+                  </p>
+                ) : null}
+
+                <p className="text-[11px] text-[#667085]">
+                  Upload from your computer is coming later; paste an image link for now.
+                </p>
+              </div>
+            </div>
+
+            {/* Paired alt-text field directly underneath */}
+            {altField && pairedAltContext && (
+              <div className="pt-2 border-t border-black/10 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-semibold text-[#0A0A0A]">
+                    {altField.label}
+                    {altField.required && <span className="text-[#D92D50] ml-1">*</span>}
+                  </label>
+                  {showTechnicalKeys && (
+                    <span className="text-[10px] font-mono text-[#6B7280]">{altField.key}</span>
+                  )}
+                </div>
+                {altHelp && <p className="text-[11px] text-[#667085] leading-snug">{altHelp}</p>}
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={String(altValRaw)}
+                    onChange={(e) => pairedAltContext.onChangeAlt(e.target.value)}
+                    placeholder={altField.placeholder || 'Describe this image for visitors...'}
+                    maxLength={altField.maxLength}
+                    className="w-full px-3 py-1.5 pr-7 bg-white rounded-xl border border-black/15 text-xs text-[#0A0A0A] focus:outline-none focus:border-[#D92D50]"
+                  />
+                  {String(altValRaw).length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => pairedAltContext.onChangeAlt('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-[#9CA3AF] hover:text-[#111827] cursor-pointer"
+                      title="Clear field"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>
         );
       }
 
+      case 'email':
+      case 'url':
+      case 'tel':
       case 'text':
-      default:
+      default: {
+        const inputType =
+          field.type === 'email' || field.type === 'url' || field.type === 'tel'
+            ? field.type
+            : 'text';
+        const softFormatWarning = getTextFormatSoftWarning(field.type, val);
         return (
-          <div className="relative">
-            <input
-              type="text"
-              value={String(val)}
-              onChange={(e) => onChangeVal(e.target.value)}
-              placeholder={field.placeholder}
-              maxLength={field.maxLength}
-              className="w-full px-3 py-2 pr-7 bg-white rounded-xl border border-black/15 text-xs text-[#0A0A0A] focus:outline-none focus:border-[#D92D50]"
-            />
-            {String(val).length > 0 && (
-              <button
-                type="button"
-                onClick={() => onChangeVal('')}
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-[#9CA3AF] hover:text-[#111827] cursor-pointer"
-                title="Clear field"
-              >
-                <X size={12} />
-              </button>
+          <div className="space-y-1">
+            <div className="relative">
+              <input
+                type={inputType}
+                value={String(val)}
+                onChange={(e) => onChangeVal(e.target.value)}
+                placeholder={field.placeholder}
+                maxLength={field.maxLength}
+                className={`w-full px-3 py-2 pr-7 bg-white rounded-xl border text-xs text-[#0A0A0A] focus:outline-none ${
+                  softFormatWarning
+                    ? 'border-amber-300 focus:border-amber-500'
+                    : 'border-black/15 focus:border-[#D92D50]'
+                }`}
+              />
+              {String(val).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onChangeVal('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-[#9CA3AF] hover:text-[#111827] cursor-pointer"
+                  title="Clear field"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            {softFormatWarning && (
+              <p className="text-[11px] text-amber-700 flex items-center gap-1">
+                <AlertTriangle size={11} className="shrink-0" />
+                <span>{softFormatWarning}</span>
+              </p>
             )}
           </div>
         );
+      }
     }
   };
+
+  // Render a dynamic list block inside its group section
+  const renderListBlock = (lst: ManifestListField) => {
+    const items = getInitialListValue(lst);
+    const maxItems = lst.maxItems || 20;
+    const minItems = lst.minItems || 0;
+    const isStringArray = isStringArrayList(lst);
+    const listHelp = lst.help || lst.description;
+
+    // Pair image + alt-text inside object list itemFields
+    const itemFieldPairs = new Map<string, ManifestField>();
+    const pairedItemAltKeys = new Set<string>();
+    if (!isStringArray) {
+      lst.itemFields.forEach((sf) => {
+        if (sf.type === 'image') {
+          const alt = findPairedAltField(sf, lst.itemFields);
+          if (alt && !pairedItemAltKeys.has(alt.key)) {
+            itemFieldPairs.set(sf.key, alt);
+            pairedItemAltKeys.add(alt.key);
+          }
+        }
+      });
+    }
+
+    return (
+      <div
+        key={lst.key}
+        className="bg-[#FAFBFD] p-4 rounded-2xl border border-black/10 space-y-3"
+      >
+        <div className="flex items-start justify-between gap-2 border-b border-black/10 pb-3">
+          <div className="space-y-0.5">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h4 className="text-xs font-bold text-[#0A0A0A]">{lst.label}</h4>
+              {showTechnicalKeys && (
+                <span className="text-[10px] font-mono text-[#6B7280]">{lst.key}</span>
+              )}
+              {showTechnicalKeys && isStringArray && (
+                <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 border border-blue-200">
+                  string[]
+                </span>
+              )}
+            </div>
+            {listHelp && <p className="text-[11px] text-[#667085]">{listHelp}</p>}
+            <p className="text-[11px] text-[#6B6B6B]">
+              {items.length} of {maxItems} {items.length === 1 ? 'item' : 'items'} added
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => handleAddListItem(lst, maxItems)}
+            disabled={items.length >= maxItems}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0A0A0A] hover:bg-black/80 text-white text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+          >
+            <Plus size={13} />
+            <span>Add item</span>
+          </button>
+        </div>
+
+        {items.length === 0 ? (
+          <div className="p-5 rounded-xl border border-dashed border-black/15 bg-white text-center space-y-2.5">
+            <p className="text-xs text-[#667085]">No items added yet.</p>
+            <button
+              type="button"
+              onClick={() => handleAddListItem(lst, maxItems)}
+              disabled={items.length >= maxItems}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-black/15 hover:bg-black/5 text-xs font-bold text-[#101828] cursor-pointer"
+            >
+              <Plus size={13} />
+              <span>Add item</span>
+            </button>
+          </div>
+        ) : isStringArray ? (
+          <div className="space-y-2">
+            {items.map((itemVal, idx) => {
+              const strVal = typeof itemVal === 'string' ? itemVal : String(itemVal ?? '');
+              const itemType = lst.itemFields[0]?.type;
+              const htmlType =
+                itemType === 'email' || itemType === 'url' || itemType === 'tel'
+                  ? itemType
+                  : 'text';
+              const itemWarning = itemType
+                ? getTextFormatSoftWarning(itemType, strVal)
+                : null;
+              return (
+                <div
+                  key={idx}
+                  className="p-2 bg-white rounded-xl border border-black/10 space-y-1"
+                >
+                  <div className="flex items-center gap-2">
+                    <input
+                      type={htmlType}
+                      value={strVal}
+                      onChange={(e) => handleStringItemChange(lst, idx, e.target.value)}
+                      placeholder={
+                        lst.itemFields[0]?.placeholder ||
+                        lst.itemFields[0]?.label ||
+                        `Item ${idx + 1}`
+                      }
+                      className={`flex-1 px-3 py-1.5 bg-white rounded-lg border text-xs text-[#0A0A0A] focus:outline-none ${
+                        itemWarning
+                          ? 'border-amber-300 focus:border-amber-500'
+                          : 'border-black/15 focus:border-[#D92D50]'
+                      }`}
+                    />
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleMoveListItem(lst, idx, 'up')}
+                        disabled={idx === 0}
+                        className="p-1 text-[#6B6B6B] hover:text-[#0A0A0A] disabled:opacity-30 cursor-pointer"
+                        title="Move up"
+                      >
+                        <ChevronUp size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMoveListItem(lst, idx, 'down')}
+                        disabled={idx === items.length - 1}
+                        className="p-1 text-[#6B6B6B] hover:text-[#0A0A0A] disabled:opacity-30 cursor-pointer"
+                        title="Move down"
+                      >
+                        <ChevronDown size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveListItem(lst, idx, minItems)}
+                        disabled={items.length <= minItems}
+                        className="p-1 text-red-600 hover:text-red-700 disabled:opacity-30 cursor-pointer"
+                        title="Remove item"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                  {itemWarning && (
+                    <p className="text-[11px] text-amber-700 flex items-center gap-1 pl-1">
+                      <AlertTriangle size={11} className="shrink-0" />
+                      <span>{itemWarning}</span>
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {items.map((item, idx) => {
+              const itemStateKey = `${lst.key}::${idx}`;
+              // Collapsed by default if multiple items exist except first, or user toggled it
+              const isItemExpanded =
+                expandedListItems[itemStateKey] !== undefined
+                  ? expandedListItems[itemStateKey]
+                  : idx === 0;
+
+              const rawHeaderLabel =
+                lst.itemLabelField && item && typeof item === 'object'
+                  ? getNestedValue(item, lst.itemLabelField)
+                  : undefined;
+              const headerText =
+                typeof rawHeaderLabel === 'string' && rawHeaderLabel.trim()
+                  ? rawHeaderLabel.trim()
+                  : typeof rawHeaderLabel === 'number'
+                  ? String(rawHeaderLabel)
+                  : `Item ${idx + 1}`;
+
+              return (
+                <div
+                  key={idx}
+                  className="bg-white rounded-xl border border-black/10 overflow-hidden"
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() =>
+                      setExpandedListItems((prev) => ({
+                        ...prev,
+                        [itemStateKey]: !isItemExpanded,
+                      }))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setExpandedListItems((prev) => ({
+                          ...prev,
+                          [itemStateKey]: !isItemExpanded,
+                        }));
+                      }
+                    }}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-[#F9FAFB] hover:bg-[#F3F4F6] cursor-pointer select-none"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {isItemExpanded ? (
+                        <ChevronUp size={14} className="text-[#6B7280] shrink-0" />
+                      ) : (
+                        <ChevronDown size={14} className="text-[#6B7280] shrink-0" />
+                      )}
+                      <span className="text-xs font-bold text-[#101828] truncate">
+                        {headerText}
+                      </span>
+                    </div>
+
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleMoveListItem(lst, idx, 'up')}
+                        disabled={idx === 0}
+                        className="p-1 text-[#6B6B6B] hover:text-[#0A0A0A] disabled:opacity-30 cursor-pointer"
+                        title="Move up"
+                      >
+                        <ChevronUp size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleMoveListItem(lst, idx, 'down')}
+                        disabled={idx === items.length - 1}
+                        className="p-1 text-[#6B6B6B] hover:text-[#0A0A0A] disabled:opacity-30 cursor-pointer"
+                        title="Move down"
+                      >
+                        <ChevronDown size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveListItem(lst, idx, minItems)}
+                        disabled={items.length <= minItems}
+                        className="p-1 text-red-600 hover:text-red-700 disabled:opacity-30 cursor-pointer"
+                        title="Remove item"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+
+                  {isItemExpanded && (
+                    <div className="p-3.5 border-t border-black/5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {lst.itemFields.map((sf: ManifestField) => {
+                        if (pairedItemAltKeys.has(sf.key)) return null;
+                        const fieldVal = getNestedValue(item, sf.key);
+                        const pairedAlt = itemFieldPairs.get(sf.key);
+                        const sfHelp = sf.help || sf.description;
+                        const spanFull = sf.type === 'image' || sf.type === 'textarea';
+
+                        return (
+                          <div
+                            key={sf.key}
+                            className={`space-y-1 ${spanFull ? 'sm:col-span-2' : ''}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <label className="text-[11px] font-semibold text-[#0A0A0A]">
+                                {sf.label}
+                                {sf.required && <span className="text-[#D92D50] ml-1">*</span>}
+                              </label>
+                              {showTechnicalKeys && (
+                                <span className="text-[10px] font-mono text-[#6B7280]">{sf.key}</span>
+                              )}
+                            </div>
+                            {sfHelp && (
+                              <p className="text-[11px] text-[#667085] leading-snug">{sfHelp}</p>
+                            )}
+                            {renderFieldInput(
+                              sf,
+                              fieldVal,
+                              (val) => handleListFieldChange(lst, idx, sf.key, val),
+                              sf.defaultValue,
+                              pairedAlt
+                                ? {
+                                    altField: pairedAlt,
+                                    altValue: getNestedValue(item, pairedAlt.key),
+                                    altDefault: pairedAlt.defaultValue,
+                                    onChangeAlt: (val) =>
+                                      handleListFieldChange(lst, idx, pairedAlt.key, val),
+                                  }
+                                : undefined,
+                              `${lst.key}[${idx}].${sf.key}`
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const visibleSections =
+    activeGroup === 'all'
+      ? filteredSections
+      : filteredSections.filter((sec) => sec.id === activeGroup);
 
   return (
     <div className="space-y-5">
@@ -651,8 +1020,7 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
 
       {/* Top Action Ribbon */}
       <div className="flex items-center justify-between flex-wrap gap-2 text-xs text-[#6B6B6B] border-b border-black/10 pb-3">
-        {/* Left: Copy from client button */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-wrap">
           {client ? (
             <button
               type="button"
@@ -681,15 +1049,15 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
             type="button"
             onClick={handleShuffle}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-black/15 hover:bg-[#FAFBFD] text-[#0A0A0A] font-bold transition-all cursor-pointer shadow-2xs"
-            title="Randomize unlocked brand and layout variants"
+            title="Randomize unlocked brand presets and layout variants"
           >
             <Shuffle size={13} />
             <span>Shuffle</span>
           </button>
         </div>
 
-        {/* Right: Locks for Shuffle */}
-        <div className="flex items-center gap-3 text-[11px]">
+        {/* Right: Shuffle locks + Admin-only Technical Keys toggle */}
+        <div className="flex items-center gap-3 text-[11px] flex-wrap">
           <button
             type="button"
             onClick={() => setLockedBrand(!lockedBrand)}
@@ -710,17 +1078,29 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
             {lockedSections ? <Lock size={12} /> : <Unlock size={12} />}
             <span>Lock Layout</span>
           </button>
+
+          {isAdmin && (
+            <label className="inline-flex items-center gap-1.5 cursor-pointer pl-2 border-l border-black/10 text-[#475467] hover:text-[#101828]">
+              <input
+                type="checkbox"
+                checked={showTechnicalKeys}
+                onChange={(e) => setShowTechnicalKeys(e.target.checked)}
+                className="w-3.5 h-3.5 rounded accent-[#101828] cursor-pointer"
+              />
+              <span className="font-medium">Show technical keys</span>
+            </label>
+          )}
         </div>
       </div>
 
-      {/* Search Filter Box */}
+      {/* Search Filter Box (by label and help text) */}
       <div className="relative">
         <Search size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#6B7280]" />
         <input
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder={`Search ${manifest.fields.length} fields by label or key...`}
+          placeholder={`Search ${totalDetailsFieldCount} fields by label or help text...`}
           className="w-full pl-9 pr-8 py-2 bg-white rounded-xl border border-black/15 text-xs text-[#0A0A0A] placeholder-[#9CA3AF] focus:outline-none focus:border-[#D92D50] shadow-2xs"
         />
         {searchQuery && (
@@ -735,122 +1115,157 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
         )}
       </div>
 
-      {/* Group Navigation Tabs */}
+      {/* Human-Label Group Navigation Chips */}
       <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-black/10">
         <button
           type="button"
           onClick={() => setActiveGroup('all')}
-          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
             activeGroup === 'all'
               ? 'bg-[#0A0A0A] text-white shadow-2xs'
-              : 'text-[#6B6B6B] hover:text-[#0A0A0A]'
+              : 'text-[#4B5563] hover:text-[#0A0A0A] hover:bg-black/5'
           }`}
         >
-          All Fields ({filteredFields.length})
+          All fields ({totalMatchingCount})
         </button>
-        {prefixSections.map(([grpKey, fields]) => {
-          if (fields.length === 0) return null;
+
+        {filteredSections.map((sec) => {
+          const count = sec.fields.length + sec.lists.length;
+          if (count === 0) return null;
           return (
             <button
-              key={grpKey}
+              key={sec.id}
               type="button"
-              onClick={() => setActiveGroup(grpKey)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold font-mono transition-all cursor-pointer whitespace-nowrap ${
-                activeGroup === grpKey
+              onClick={() => {
+                setActiveGroup(sec.id);
+                setCollapsedSections((prev) => ({ ...prev, [sec.id]: false }));
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-all cursor-pointer whitespace-nowrap ${
+                activeGroup === sec.id
                   ? 'bg-[#0A0A0A] text-white shadow-2xs'
-                  : 'text-[#6B6B6B] hover:text-[#0A0A0A]'
+                  : 'text-[#4B5563] hover:text-[#0A0A0A] hover:bg-black/5'
               }`}
             >
-              {grpKey} ({fields.length})
+              {sec.label} ({count})
             </button>
           );
         })}
-        {manifest.lists && manifest.lists.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setActiveGroup('lists')}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
-              activeGroup === 'lists'
-                ? 'bg-[#0A0A0A] text-white shadow-2xs'
-                : 'text-[#6B6B6B] hover:text-[#0A0A0A]'
-            }`}
-          >
-            Dynamic Lists ({filteredLists.length})
-          </button>
-        )}
       </div>
 
-      {/* Render Schema Fields in Collapsible Prefix Sections */}
-      {activeGroup !== 'lists' && (
-        <div className="space-y-4">
-          {prefixSections.length === 0 && filteredLists.length === 0 ? (
-            <div className="p-8 text-center bg-white rounded-2xl border border-black/10 text-xs text-[#6B6B6B] space-y-2">
-              <p>No fields match "{searchQuery}".</p>
+      {/* Collapsible Group Accordions */}
+      <div className="space-y-4">
+        {visibleSections.length === 0 ? (
+          <div className="p-8 text-center bg-white rounded-2xl border border-black/10 text-xs text-[#6B6B6B] space-y-2">
+            <p>
+              {searchQuery.trim()
+                ? `No fields match "${searchQuery}".`
+                : 'No editable fields found for this template.'}
+            </p>
+            {searchQuery.trim() && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 className="px-3 py-1 rounded-lg bg-black/5 hover:bg-black/10 text-xs font-semibold cursor-pointer"
               >
-                Clear Search
+                Clear search
               </button>
-            </div>
-          ) : (
-            prefixSections.map(([grpKey, fields], sIdx) => {
-              if (fields.length === 0) return null;
-              if (activeGroup !== 'all' && activeGroup !== grpKey) return null;
+            )}
+          </div>
+        ) : (
+          visibleSections.map((section, sIdx) => {
+            const collapsed = isSectionCollapsed(section.id, sIdx);
+            const { filled, total } = getSectionFilledCounts(section.fields, section.lists);
 
-              const collapsed = isSectionCollapsed(grpKey, sIdx);
+            // Pair image fields with alt-text fields inside this section
+            const fieldPairs = new Map<string, ManifestField>();
+            const pairedAltKeys = new Set<string>();
+            section.fields.forEach((f) => {
+              if (f.type === 'image') {
+                const alt = findPairedAltField(f, section.fields);
+                if (alt && !pairedAltKeys.has(alt.key)) {
+                  fieldPairs.set(f.key, alt);
+                  pairedAltKeys.add(alt.key);
+                }
+              }
+            });
 
-              return (
-                <div
-                  key={grpKey}
-                  className="bg-white rounded-2xl border border-black/10 overflow-hidden shadow-2xs transition-all"
+            return (
+              <div
+                key={section.id}
+                className="bg-white rounded-2xl border border-black/10 overflow-hidden shadow-2xs transition-all"
+              >
+                <button
+                  type="button"
+                  onClick={() => toggleSection(section.id, sIdx)}
+                  className="w-full px-5 py-3.5 flex items-center justify-between gap-3 text-left hover:bg-[#F9FAFB] transition-colors cursor-pointer select-none"
                 >
-                  <button
-                    type="button"
-                    onClick={() => toggleSection(grpKey, sIdx)}
-                    className="w-full px-5 py-3.5 flex items-center justify-between text-left hover:bg-[#F9FAFB] transition-colors cursor-pointer select-none"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-xs font-bold font-mono text-[#0A0A0A]">
-                        {grpKey}
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex items-center gap-2.5 flex-wrap">
+                      <span className="text-xs font-bold text-[#0A0A0A]">
+                        {section.label}
                       </span>
-                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#F3F4F6] text-[#4B5563]">
-                        {fields.length} {fields.length === 1 ? 'field' : 'fields'}
+                      <span className="text-[11px] font-medium px-2 py-0.5 rounded-lg bg-[#F3F4F6] text-[#4B5563]">
+                        {filled} of {total} filled
                       </span>
+                      {showTechnicalKeys && (
+                        <span className="text-[10px] font-mono text-[#6B7280]">
+                          {section.id}
+                        </span>
+                      )}
                     </div>
-                    <div className="flex items-center gap-2 text-[#6B7280]">
-                      <span className="text-[11px] font-medium">
-                        {collapsed ? 'Expand' : 'Collapse'}
-                      </span>
-                      {collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
-                    </div>
-                  </button>
+                    {section.description && (
+                      <p className="text-[11px] text-[#667085] leading-snug">
+                        {section.description}
+                      </p>
+                    )}
+                  </div>
 
-                  {!collapsed && (
-                    <div className="p-5 pt-2 border-t border-black/5 space-y-4">
+                  <div className="flex items-center gap-2 text-[#6B7280] shrink-0">
+                    <span className="text-[11px] font-medium">
+                      {collapsed ? 'Expand' : 'Collapse'}
+                    </span>
+                    {collapsed ? <ChevronDown size={15} /> : <ChevronUp size={15} />}
+                  </div>
+                </button>
+
+                {!collapsed && (
+                  <div className="p-5 pt-3 border-t border-black/5 space-y-5">
+                    {section.fields.length > 0 && (
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {fields.map((field) => {
+                        {section.fields.map((field) => {
+                          if (pairedAltKeys.has(field.key)) return null;
+
                           const currentVal = getNestedValue(config, field.key);
                           const manifestDef = getManifestFieldDefault(field, manifest);
-                          const effectiveDisplay = currentVal !== undefined ? currentVal : manifestDef;
+                          const effectiveDisplay =
+                            currentVal !== undefined ? currentVal : manifestDef;
                           const isRequiredMissing =
                             field.required &&
                             (effectiveDisplay === undefined || effectiveDisplay === '');
                           const isTouched = touchedKeys?.has(field.key);
+                          const fieldHelp = field.help || field.description;
+
+                          const pairedAlt = fieldPairs.get(field.key);
+                          const spanFull = field.type === 'image' || field.type === 'textarea';
 
                           return (
-                            <div key={field.key} className="space-y-1.5">
+                            <div
+                              key={field.key}
+                              className={`space-y-1.5 ${spanFull ? 'md:col-span-2' : ''}`}
+                            >
                               <div className="flex items-center justify-between gap-2">
                                 <label className="text-xs font-semibold text-[#0A0A0A]">
                                   {field.label}
                                   {field.required && <span className="text-[#D92D50] ml-1">*</span>}
                                 </label>
                                 <div className="flex items-center gap-1.5">
-                                  {isTouched && currentVal === '' && (
-                                    <span className="text-[10px] text-[#6B7280] font-mono">
-                                      cleared
+                                  {showTechnicalKeys && (
+                                    <span className="text-[10px] font-mono text-[#6B7280]">
+                                      {field.key}
                                     </span>
+                                  )}
+                                  {isTouched && currentVal === '' && (
+                                    <span className="text-[10px] text-[#6B7280]">cleared</span>
                                   )}
                                   {field.maxLength && (
                                     <span className="text-[10px] text-[#6B6B6B]">
@@ -859,191 +1274,52 @@ export const ReactSchemaForm: React.FC<ReactSchemaFormProps> = ({
                                   )}
                                 </div>
                               </div>
-                              {field.description && (
+
+                              {fieldHelp && (
                                 <p className="text-[11px] text-[#6B6B6B] leading-tight">
-                                  {field.description}
+                                  {fieldHelp}
                                 </p>
                               )}
+
                               {renderFieldInput(
                                 field,
                                 currentVal,
                                 (val) => handleFieldChange(field.key, val),
-                                manifestDef
+                                manifestDef,
+                                pairedAlt
+                                  ? {
+                                      altField: pairedAlt,
+                                      altValue: getNestedValue(config, pairedAlt.key),
+                                      altDefault: getManifestFieldDefault(pairedAlt, manifest),
+                                      onChangeAlt: (val) => handleFieldChange(pairedAlt.key, val),
+                                    }
+                                  : undefined,
+                                field.key
                               )}
+
                               {isRequiredMissing && (
-                                <p className="text-[10px] text-[#D92D50]">This field is required.</p>
+                                <p className="text-[10px] text-[#D92D50]">
+                                  This field is required.
+                                </p>
                               )}
                             </div>
                           );
                         })}
                       </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })
-          )}
-        </div>
-      )}
+                    )}
 
-      {/* Dynamic List Editors */}
-      {filteredLists.length > 0 && (activeGroup === 'all' || activeGroup === 'lists') && (
-        <div className="space-y-4">
-          {filteredLists.map((lst: ManifestListField) => {
-            const items = getInitialListValue(lst);
-            const maxItems = lst.maxItems || 20;
-            const minItems = lst.minItems || 0;
-            const isStringArray = isStringArrayList(lst);
-
-            return (
-              <div key={lst.key} className="bg-white p-5 rounded-2xl border border-black/10 space-y-4 shadow-2xs">
-                <div className="flex items-center justify-between border-b border-black/10 pb-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-xs font-bold text-[#0A0A0A]">
-                        {lst.label}
-                      </h3>
-                      {isStringArray && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 border border-blue-200">
-                          string[]
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-[11px] text-[#6B6B6B]">
-                      {items.length} of {maxItems} items configured
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleAddListItem(lst, maxItems)}
-                    disabled={items.length >= maxItems}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#0A0A0A] hover:bg-black/80 text-white text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-                  >
-                    <Plus size={13} />
-                    <span>Add Item</span>
-                  </button>
-                </div>
-
-                {items.length === 0 ? (
-                  <p className="text-xs text-[#6B6B6B] py-3 text-center italic">
-                    No items in list. Click "Add Item" to add an entry.
-                  </p>
-                ) : isStringArray ? (
-                  <div className="space-y-2">
-                    {items.map((itemVal, idx) => {
-                      const strVal = typeof itemVal === 'string' ? itemVal : String(itemVal ?? '');
-                      return (
-                        <div
-                          key={idx}
-                          className="flex items-center gap-2 p-2 bg-[#F9FAFB] rounded-xl border border-black/10"
-                        >
-                          <input
-                            type="text"
-                            value={strVal}
-                            onChange={(e) => handleStringItemChange(lst, idx, e.target.value)}
-                            placeholder={lst.itemFields[0]?.placeholder || lst.itemFields[0]?.label || `Item #${idx + 1}`}
-                            className="flex-1 px-3 py-1.5 bg-white rounded-lg border border-black/15 text-xs text-[#0A0A0A] focus:outline-none focus:border-[#D92D50]"
-                          />
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleMoveListItem(lst, idx, 'up')}
-                              disabled={idx === 0}
-                              className="p-1 text-[#6B6B6B] hover:text-[#0A0A0A] disabled:opacity-30 cursor-pointer"
-                              title="Move up"
-                            >
-                              <ChevronUp size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleMoveListItem(lst, idx, 'down')}
-                              disabled={idx === items.length - 1}
-                              className="p-1 text-[#6B6B6B] hover:text-[#0A0A0A] disabled:opacity-30 cursor-pointer"
-                              title="Move down"
-                            >
-                              <ChevronDown size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveListItem(lst, idx, minItems)}
-                              disabled={items.length <= minItems}
-                              className="p-1 text-red-600 hover:text-red-700 disabled:opacity-30 cursor-pointer"
-                              title="Delete item"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {items.map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="p-3.5 bg-[#F3F3F5] rounded-xl border border-black/10 space-y-3"
-                      >
-                        <div className="flex items-center justify-between border-b border-black/10 pb-2">
-                          <span className="text-xs font-bold text-[#0A0A0A]">
-                            Item #{idx + 1}
-                          </span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => handleMoveListItem(lst, idx, 'up')}
-                              disabled={idx === 0}
-                              className="p-1 text-[#6B6B6B] hover:text-[#0A0A0A] disabled:opacity-30 cursor-pointer"
-                              title="Move up"
-                            >
-                              <ChevronUp size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleMoveListItem(lst, idx, 'down')}
-                              disabled={idx === items.length - 1}
-                              className="p-1 text-[#6B6B6B] hover:text-[#0A0A0A] disabled:opacity-30 cursor-pointer"
-                              title="Move down"
-                            >
-                              <ChevronDown size={14} />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveListItem(lst, idx, minItems)}
-                              disabled={items.length <= minItems}
-                              className="p-1 text-red-600 hover:text-red-700 disabled:opacity-30 cursor-pointer"
-                              title="Delete item"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                          {lst.itemFields.map((f: ManifestField) => {
-                            const fieldVal = getNestedValue(item, f.key);
-
-                            return (
-                              <div key={f.key} className="space-y-1">
-                                <label className="text-[11px] font-semibold text-[#0A0A0A]">
-                                  {f.label}
-                                </label>
-                                {renderFieldInput(f, fieldVal, (val) =>
-                                  handleListFieldChange(lst, idx, f.key, val)
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
+                    {section.lists.length > 0 && (
+                      <div className="space-y-4">
+                        {section.lists.map((lst) => renderListBlock(lst))}
                       </div>
-                    ))}
+                    )}
                   </div>
                 )}
               </div>
             );
-          })}
-        </div>
-      )}
+          })
+        )}
+      </div>
 
       {/* Bottom Action Bar */}
       {(onSaveDraft || onSaveAndUpdatePreview || onNextStep) && (

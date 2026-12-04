@@ -303,7 +303,14 @@ Getting Started with Google AI Studio:
       setCommitFetchMsg(null);
 
       const url = `https://api.github.com/repos/${owner}/${repo}/commits/${br}`;
-      const res = await allowedFetch(url, { headers: { Accept: 'application/vnd.github.v3+json' } }, 'github');
+      const res = await allowedFetch(
+        url,
+        {
+          cache: 'no-store',
+          headers: { Accept: 'application/vnd.github.v3+json' },
+        },
+        'github'
+      );
 
       if (res.status === 404) {
         setCommitFetchMsg({

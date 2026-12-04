@@ -1012,6 +1012,27 @@ export interface PortalChecklistItemConfig {
   key: 'concept_ready' | 'upload_branding' | 'approve_design' | 'domain_access' | 'gbp_access';
 }
 
+export type PortalWelcomeStepKey = 'learn' | 'unified' | 'deliver' | 'ready' | 'aboard';
+
+export interface PortalWelcomeStepConfig {
+  key: PortalWelcomeStepKey;
+  enabled: boolean;
+  headline: string;
+  subline: string;
+}
+
+export interface PortalWelcomeFlowConfig {
+  enabled: boolean;
+  steps: PortalWelcomeStepConfig[];
+  reassuranceText: string;
+  privacyLabel: string;
+  supportLabel: string;
+  skipLabel: string;
+  supportEmail: string;
+  continueLabel: string;
+  enterPortalLabel: string;
+}
+
 export interface PortalExperienceConfig {
   milestones: PortalMilestoneConfig[];
   checklistItems: PortalChecklistItemConfig[];
@@ -1020,6 +1041,7 @@ export interface PortalExperienceConfig {
   welcomeOfferText: string;
   weeklySnapshotWeekday: number; // 1 = Monday, 5 = Friday
   bookingLink?: string;
+  welcomeFlow?: PortalWelcomeFlowConfig;
 }
 
 export interface ClientOnboardingChecklistItem {
@@ -1062,6 +1084,7 @@ export interface ClientPortal {
   visibleSections: Record<PortalSectionKey, boolean>;
   liveReportUrl?: string;
   liveReportLabel?: string;
+  welcomeSeenAt?: string;
   createdAt: string;
   updatedAt: string;
   isDemo?: boolean;
@@ -1413,6 +1436,7 @@ export interface ClientPortalViewModel {
   referral?: ClientPortalReferralSummary;
   assignedTeam?: Array<{ firstName: string; roleLabel: string; isLead?: boolean }>;
   bookingLink?: string | null;
+  welcomeFlow?: PortalWelcomeFlowConfig;
 }
 
 export type PartnerClientOutcomeStatus = 'Interested' | 'Agreed' | 'Not interested' | 'Rejected';
@@ -1819,6 +1843,19 @@ export interface TemplateSource {
   updatedAt?: string;
 }
 
+export interface GitHubRateLimitInfo {
+  limit: number;
+  remaining: number;
+  resetAt: number; // epoch ms
+  updatedAt: string; // ISO string
+}
+
+export interface GitHubScanCacheEntry {
+  cacheKey: string;
+  cachedAt: number; // epoch ms
+  result: any;
+}
+
 export interface WebsiteTemplateSource {
   sourceId: string;
   path: string;
@@ -1830,12 +1867,22 @@ export interface WebsiteTemplateSource {
 export type ManifestFieldType =
   | 'text'
   | 'textarea'
+  | 'email'
+  | 'url'
+  | 'tel'
   | 'number'
   | 'color'
   | 'select'
   | 'boolean'
   | 'image'
   | 'list';
+
+export interface ManifestGroup {
+  id: string;
+  label: string;
+  description?: string;
+  order?: number;
+}
 
 export interface ManifestField {
   key: string;
@@ -1849,6 +1896,7 @@ export interface ManifestField {
   maxSizeBytes?: number; // for image
   group?: 'details' | 'assets' | 'brand' | 'layout' | string;
   description?: string;
+  help?: string;
 }
 
 export interface ManifestListField {
@@ -1856,6 +1904,10 @@ export interface ManifestListField {
   label: string;
   minItems?: number;
   maxItems?: number;
+  group?: string;
+  description?: string;
+  help?: string;
+  itemLabelField?: string;
   itemFields: ManifestField[];
 }
 
@@ -1864,6 +1916,7 @@ export interface ReactTemplateManifest {
   name: string;
   description?: string;
   previewUrl: string;
+  groups?: ManifestGroup[];
   fields: ManifestField[];
   lists?: ManifestListField[];
   sections?: WebsiteTemplateSection[];
@@ -1901,6 +1954,7 @@ export interface WebsiteTemplate {
   versionHistory?: WebsiteTemplateVersionHistory[];
   templateType?: WebsiteTemplateType; // default 'html'
   manifest?: ReactTemplateManifest;
+  groups?: ManifestGroup[];
   previewUrl?: string;
 }
 
@@ -2037,6 +2091,16 @@ export interface WebsiteStudioSettings {
   demoLifetimeDays?: number; // default 60
   revealIntroPrefix?: string; // default "Prepared for"
   revealIntroSuffix?: string; // default "by Open Hours"
+  themeColorPresets?: string[];
+  previewThumbnailsEnabled?: boolean; // default true
+  thumbnailViewportWidth?: number; // default 1280
+  thumbnailViewportHeight?: number; // default 800
+  maxConcurrentThumbnails?: number; // default 4
+  cardMinWidth?: number; // default 260
+  daysLeftWarnThreshold?: number; // default 7
+  intersectionRootMargin?: string; // default "200px"
+  thumbnailHandshakeTimeoutMs?: number; // default 8000
+  thumbnailResendDelayMs?: number; // default 500
 }
 
 export interface WebsiteProject {
@@ -2056,6 +2120,7 @@ export interface WebsiteProject {
   createdAt: string;
   updatedAt?: string;
   archivedAt?: string | null;
+  deletedAt?: string | null;
   clientFeedback?: string;
   decidedAt?: string;
   sharedAt?: string;
@@ -2241,6 +2306,7 @@ export interface WebsitePreviewLink {
   id: string;
   label: string;
   templateKey: string;
+  slug?: string | null;
   createdAt?: string | null;
   expiresAt: string;
   revokedAt?: string | null;
@@ -2262,6 +2328,72 @@ export interface CreateWebsitePreviewResult {
   previewUrl: string;
   expiresAt: string;
   token: string;
+  slug?: string | null;
 }
 
+// ==========================================
+// WEBSITE CAMPAIGNS (Supabase website_campaigns)
+// ==========================================
 
+export type WebsiteCampaignStatus = 'Active' | 'Partly revoked' | 'Revoked' | 'Expired';
+
+export interface WebsiteCampaignSnapshot {
+  lead_id: string;
+  business_name: string;
+  city: string;
+  niche: string;
+}
+
+export interface WebsiteCampaignPreviewRow {
+  id: string;
+  campaignId?: string | null;
+  label: string;
+  slug?: string | null;
+  templateKey: string;
+  expiresAt: string;
+  revokedAt?: string | null;
+  deletedAt?: string | null;
+  viewCount: number;
+  lastViewedAt?: string | null;
+  createdAt?: string | null;
+  leadSnapshot?: WebsiteCampaignSnapshot | null;
+  status: WebsitePreviewLinkStatus;
+  previewUrl?: string | null;
+}
+
+export interface WebsiteCampaign {
+  id: string;
+  name: string;
+  templateKey: string;
+  days: number;
+  itemCount: number;
+  isDemo: boolean;
+  createdAt: string;
+  deletedAt?: string | null;
+  expiresAt: string;
+  totalViews: number;
+  activeCount: number;
+  revokedCount: number;
+  expiredCount: number;
+  status: WebsiteCampaignStatus;
+  items: WebsiteCampaignPreviewRow[];
+}
+
+export interface CreateWebsiteCampaignItemInput {
+  label: string;
+  slug?: string;
+  config: Record<string, any>;
+  snapshot: WebsiteCampaignSnapshot;
+}
+
+export interface CreateWebsiteCampaignResult {
+  campaignId: string;
+  count: number;
+  expiresAt: string;
+  items: Array<{
+    index: number;
+    label: string;
+    slug: string;
+    id: string;
+  }>;
+}

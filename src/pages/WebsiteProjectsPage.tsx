@@ -16,18 +16,26 @@ import {
   RevealStyle,
   ProjectRevealToken,
   Role,
+  Lead,
+  WebsiteCampaign,
+  WebsitePreviewLink,
+  WebsiteStudioSettings,
 } from '../types/index.ts';
 import {
   getWebsiteProjects,
   getWebsiteProjectById,
   saveWebsiteProject,
   duplicateWebsiteProject,
-  archiveWebsiteProject,
+  softDeleteWebsiteProject,
+  listWebsitePreviewLinks,
+  revokeWebsitePreviewLink,
   shareWebsiteProjectToClient,
   exportWebsiteProject,
   getWebsiteTemplates,
   getClients,
   getPartners,
+  getLeads,
+  listWebsiteCampaigns,
   updateProjectRevealConfig,
   getProjectRevealTokens,
   generateProjectRevealToken,
@@ -39,20 +47,41 @@ import {
   regenerateWebsiteProjectExpiry,
   toggleKeepPermanently,
   assignWebsiteProjectToPartner,
+  getWebsiteStudioSettings,
+  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS,
+  DEFAULT_THEME_COLOR_PRESETS,
 } from '../data/repo.ts';
+import { useAuth } from '../context/AuthContext.tsx';
+import { normalizeRole } from '../config/navigation.ts';
 import { PitchProposalBuilder } from '../components/pitch/PitchProposalBuilder.tsx';
 import { RevealLinkModal } from '../components/preview/RevealLinkModal.tsx';
 import { DemoPreviewWithFeedback } from '../components/preview/DemoPreviewWithFeedback.tsx';
 import { RevealSequenceOverlay } from '../components/preview/RevealSequenceOverlay.tsx';
 import { CustomProjectManager } from '../components/website/CustomProjectManager.tsx';
 import { ReactSchemaForm } from '../components/website/ReactSchemaForm.tsx';
+import { ThemeColoursButton } from '../components/website/ThemeColoursButton.tsx';
 import { ReactTemplatePreview } from '../components/website/ReactTemplatePreview.tsx';
 import { ReactPreviewLinksPanel } from '../components/website/ReactPreviewLinksPanel.tsx';
+import { StudioCard, StudioCardGrid, StudioCardMenuItem } from '../components/website/StudioCard.tsx';
+import { ProjectLinksDrawer } from '../components/website/ProjectLinksDrawer.tsx';
+import {
+  stripTemplatePrefix,
+  formatCardTemplateMeta,
+  getDaysLeftChip,
+  getStatusChipTone,
+  getProjectCardDisplayInfo,
+  computeProjectPreviewStats,
+  buildCampaignThumbnailConfig,
+  getTemplateAccentColor,
+} from '../components/website/studioCardHelpers.ts';
+import { CampaignWizardModal } from '../components/website/CampaignWizardModal.tsx';
+import { CampaignDetailModal } from '../components/website/CampaignDetailModal.tsx';
 import { generateReactConfigPack } from '../lib/reactExportPack.ts';
 import {
   buildReactOutboundConfig,
   extractExplicitConfigPaths,
   normalizeToNestedConfig,
+  setNestedValue,
   validateReactTemplateManifest,
 } from '../lib/reactTemplateManifest.ts';
 import {
@@ -111,13 +140,38 @@ import {
   Play,
   ShieldAlert,
   Ban,
+  Layers,
+  Users,
 } from 'lucide-react';
 
 interface WebsiteProjectsPageProps {
   initialProjectId?: string | null;
   initialClientId?: string | null;
+  initialTemplateId?: string | null;
+  onConsumeInitialTemplateId?: () => void;
   currentRole?: Role;
   onOpenClientWorkspace?: (clientId: string, clientName: string) => void;
+}
+
+function resolveSingleWebsiteBusinessLabel(opts: {
+  reactDetailsBusinessName?: unknown;
+  reactDetailsLogoText?: unknown;
+  detailsBusinessName?: unknown;
+  formTitle?: unknown;
+  projectTitle?: unknown;
+}): string {
+  const isDefaultPlaceholder = (s: string) =>
+    !s || s === 'New Website Concept' || s === 'Website Concept';
+  const candidates = [
+    opts.reactDetailsBusinessName,
+    opts.reactDetailsLogoText,
+    opts.detailsBusinessName,
+    opts.formTitle,
+    opts.projectTitle,
+  ].map((v) => (typeof v === 'string' ? v.trim() : ''));
+  const meaningful = candidates.find((c) => Boolean(c) && !isDefaultPlaceholder(c));
+  if (meaningful) return meaningful;
+  return candidates.find(Boolean) || 'Website Concept';
 }
 
 const WEB_SAFE_FONTS = [
@@ -132,14 +186,36 @@ const WEB_SAFE_FONTS = [
 export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
   initialProjectId,
   initialClientId,
+  initialTemplateId,
+  onConsumeInitialTemplateId,
   currentRole,
   onOpenClientWorkspace,
 }) => {
+  const { profile } = useAuth();
+  const resolvedRole = normalizeRole(currentRole ?? profile?.role ?? 'Admin');
+  const canManageCampaigns = resolvedRole === 'Admin' || resolvedRole === 'Account Manager';
+
   const [projects, setProjects] = useState<WebsiteProject[]>([]);
   const [templates, setTemplates] = useState<WebsiteTemplate[]>([]);
   const [clients, setClients] = useState<Client[]>([]);
   const [partners, setPartners] = useState<Partner[]>([]);
+  const [leads, setLeads] = useState<Lead[]>([]);
+  const [campaigns, setCampaigns] = useState<WebsiteCampaign[]>([]);
+  const [previewLinks, setPreviewLinks] = useState<WebsitePreviewLink[]>([]);
+  const [studioSettings, setStudioSettings] = useState<WebsiteStudioSettings>(() => ({
+    allowedPreviewDomains: [],
+    themeColorPresets: [...DEFAULT_THEME_COLOR_PRESETS],
+    ...DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS,
+  }));
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [campaignLoadError, setCampaignLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // Campaign Entry & Modals
+  const [newWebsiteChoiceOpen, setNewWebsiteChoiceOpen] = useState(false);
+  const [campaignWizardOpen, setCampaignWizardOpen] = useState(false);
+  const [activeCampaignId, setActiveCampaignId] = useState<string | null>(null);
+  const [linksDrawerProjectId, setLinksDrawerProjectId] = useState<string | null>(null);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -175,6 +251,13 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
     template: WebsiteTemplate;
   } | null>(null);
   const [rerendering, setRerendering] = useState(false);
+  const [previewLinksRefreshKey, setPreviewLinksRefreshKey] = useState(0);
+
+  // Soft-Delete Modal state
+  const [deleteTarget, setDeleteTarget] = useState<WebsiteProject | null>(null);
+  const [alsoRevokePreviewLinks, setAlsoRevokePreviewLinks] = useState(true);
+  const [deletingProject, setDeletingProject] = useState(false);
+  const [deleteActiveLinksCount, setDeleteActiveLinksCount] = useState<number | null>(null);
 
   // Builder Form State
   const [formTitle, setFormTitle] = useState('');
@@ -202,6 +285,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
   const [touchedReactKeys, setTouchedReactKeys] = useState<Set<string>>(new Set());
   const [previewResendTrigger, setPreviewResendTrigger] = useState<number>(0);
   const [includePublicContactReactExport, setIncludePublicContactReactExport] = useState<boolean>(false);
+  const [themeColorPresets, setThemeColorPresets] = useState<string[]>([]);
 
   // Brand State
   const [primaryColor, setPrimaryColor] = useState('#D92D50');
@@ -238,19 +322,72 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
     setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const reloadCampaigns = async (tplListOverride?: WebsiteTemplate[]): Promise<WebsiteCampaign[]> => {
+    if (!canManageCampaigns) {
+      setCampaigns([]);
+      setCampaignLoadError(null);
+      return [];
+    }
+    const sourceTemplates = tplListOverride ?? templates;
+    const templatePreviewUrlsByKey: Record<string, string> = {};
+    sourceTemplates.forEach((t) => {
+      const url = t.previewUrl || t.manifest?.previewUrl || '';
+      if (t.id && url) templatePreviewUrlsByKey[t.id] = url;
+    });
+    const campaignList = await listWebsiteCampaigns({
+      templatePreviewUrlsByKey,
+    });
+    setCampaigns(campaignList);
+    setCampaignLoadError(null);
+    return campaignList;
+  };
+
+  const refreshPreviewLinks = async () => {
+    setPreviewLinksRefreshKey((k) => k + 1);
+    try {
+      const links = await listWebsitePreviewLinks({});
+      setPreviewLinks(links);
+    } catch {
+      // Safe fallback when preview links table is unavailable
+    }
+  };
+
   const loadData = async (skipAutoOpen = false) => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [projList, tplList, clList, partList] = await Promise.all([
+      const [projList, tplList, clList, partList, leadList, settingsObj, linksList] = await Promise.all([
         getWebsiteProjects(),
         getWebsiteTemplates(),
         getClients(),
         getPartners(),
+        canManageCampaigns ? getLeads().catch(() => []) : Promise.resolve([]),
+        getWebsiteStudioSettings().catch(() => null),
+        listWebsitePreviewLinks({}).catch(() => []),
       ]);
       setProjects(projList);
       setTemplates(tplList);
       setClients(clList);
       setPartners(partList);
+      setLeads(leadList);
+      setPreviewLinks(linksList);
+      if (settingsObj) {
+        setStudioSettings(settingsObj);
+        if (Array.isArray(settingsObj.themeColorPresets)) {
+          setThemeColorPresets(settingsObj.themeColorPresets);
+        }
+      }
+
+      if (canManageCampaigns) {
+        try {
+          await reloadCampaigns(tplList);
+        } catch (campErr: any) {
+          setCampaignLoadError(campErr?.message || 'Unable to load website campaigns from Supabase.');
+        }
+      } else {
+        setCampaigns([]);
+        setCampaignLoadError(null);
+      }
 
       if (!skipAutoOpen) {
         if (initialProjectId) {
@@ -265,8 +402,9 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
           }
         }
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      setLoadError(err?.message || 'Unable to load website projects.');
     } finally {
       setLoading(false);
     }
@@ -274,7 +412,31 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
 
   useEffect(() => {
     loadData(false);
-  }, [initialProjectId, initialClientId]);
+  }, [initialProjectId, initialClientId, canManageCampaigns]);
+
+  useEffect(() => {
+    if (!loading && initialTemplateId && templates.length > 0) {
+      handleOpenNewProject(undefined, undefined, initialTemplateId, templates);
+      onConsumeInitialTemplateId?.();
+    }
+  }, [loading, initialTemplateId, templates]);
+
+  useEffect(() => {
+    let active = true;
+    getWebsiteStudioSettings()
+      .then((s) => {
+        if (active) {
+          setStudioSettings(s);
+          if (Array.isArray(s.themeColorPresets)) {
+            setThemeColorPresets(s.themeColorPresets);
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [builderOpen]);
 
   // Selected Template Object
   const selectedTemplate = useMemo(() => {
@@ -390,13 +552,20 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
   }, [activeProject?.id, builderStep]);
 
   // Open Blank New Project
-  const handleOpenNewProject = (forClientId?: string, forPartnerId?: string) => {
+  const handleOpenNewProject = (
+    forClientId?: string,
+    forPartnerId?: string,
+    forTemplateId?: string,
+    tplListOverride?: WebsiteTemplate[]
+  ) => {
     setActiveProject(null);
     const client = clients.find((c) => c.id === forClientId);
     setFormTitle(client ? `${client.businessName} Website` : 'New Website Concept');
     setFormClientId(forClientId || '');
     setFormPartnerId(forPartnerId || '');
-    const defaultTpl = templates[0];
+    const tplPool = tplListOverride || templates;
+    const defaultTpl =
+      (forTemplateId ? tplPool.find((t) => t.id === forTemplateId) : undefined) || tplPool[0];
     setFormTemplateId(defaultTpl?.id || 'tpl_sample_01');
 
     // Reveal defaults
@@ -834,7 +1003,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
          businessName ||
          formTitle ||
          'Website Concept')
-      : businessName;
+      : (businessName || formTitle);
 
     if (!effectiveBusinessName.trim()) {
       showToast('Please enter a business name in Step 1.');
@@ -871,6 +1040,14 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
       return false;
     } finally {
       setSaving(false);
+    }
+  };
+
+  // Action: Save and Finish Wizard
+  const handleSaveAndFinish = async () => {
+    const ok = await handleSaveDraft();
+    if (ok) {
+      setBuilderOpen(false);
     }
   };
 
@@ -1228,18 +1405,100 @@ and external script injection has been eliminated.
     }
   };
 
-  // Action: Archive Project
-  const handleArchive = async (p: WebsiteProject) => {
-    if (!window.confirm(`Are you sure you want to archive "${p.title}"?`)) return;
-    try {
-      await archiveWebsiteProject(p.id);
-      showToast(`Archived "${p.title}".`);
-      loadData();
-      if (activeProject?.id === p.id) {
-        setBuilderOpen(false);
+  // Action: Open Delete Project Confirmation Modal (avoids window.confirm blocked inside sandboxed iframes)
+  const handleRequestDeleteProject = async (p: WebsiteProject) => {
+    setDeleteTarget(p);
+    setAlsoRevokePreviewLinks(true);
+    setDeleteActiveLinksCount(null);
+
+    const tpl = templates.find((t) => t.id === p.templateId);
+    const isReactProj = tpl?.templateType === 'react' || p.templateType === 'react';
+    if (isReactProj) {
+      try {
+        const labels = Array.from(
+          new Set(
+            [
+              p.title || '',
+              p.details?.businessName || '',
+              String(p.reactConfig?.details?.businessName || ''),
+            ]
+              .map((l) => l.trim())
+              .filter(Boolean)
+          )
+        );
+        const rows = await listWebsitePreviewLinks({
+          templateKey: p.templateId,
+          labels: labels.length > 0 ? labels : undefined,
+        });
+        setDeleteActiveLinksCount(rows.filter((r) => r.status === 'Active').length);
+      } catch {
+        setDeleteActiveLinksCount(null);
       }
+    }
+  };
+
+  // Action: Confirm Soft-Delete Project (and optionally revoke active preview links)
+  const handleConfirmDeleteProject = async () => {
+    if (!deleteTarget) return;
+    const target = deleteTarget;
+    const shouldRevoke = alsoRevokePreviewLinks;
+
+    setDeletingProject(true);
+    try {
+      await softDeleteWebsiteProject(target.id, 'Admin');
+
+      // Remove from visible list immediately
+      setProjects((prev) => prev.filter((item) => item.id !== target.id));
+      if (activeProject?.id === target.id) {
+        setBuilderOpen(false);
+        setActiveProject(null);
+      }
+      setDeleteTarget(null);
+
+      let revokedCount = 0;
+      const tpl = templates.find((t) => t.id === target.templateId);
+      const isReactProj = tpl?.templateType === 'react' || target.templateType === 'react';
+
+      if (shouldRevoke && isReactProj) {
+        try {
+          const labels = Array.from(
+            new Set(
+              [
+                target.title || '',
+                target.details?.businessName || '',
+                String(target.reactConfig?.details?.businessName || ''),
+              ]
+                .map((l) => l.trim())
+                .filter(Boolean)
+            )
+          );
+          const rows = await listWebsitePreviewLinks({
+            templateKey: target.templateId,
+            labels: labels.length > 0 ? labels : undefined,
+          });
+          const activeLinks = rows.filter((r) => r.status === 'Active');
+          for (const link of activeLinks) {
+            await revokeWebsitePreviewLink(link.id, target.id, 'Admin');
+            revokedCount += 1;
+          }
+          if (revokedCount > 0) {
+            setPreviewLinksRefreshKey((k) => k + 1);
+          }
+        } catch {
+          // Project soft-delete still succeeded; avoid failing whole operation if Supabase preview check cannot run
+        }
+      }
+
+      if (revokedCount > 0) {
+        showToast(`Deleted "${target.title}" and revoked ${revokedCount} active preview link${revokedCount === 1 ? '' : 's'}.`);
+      } else {
+        showToast(`Deleted "${target.title}".`);
+      }
+      await loadData(true);
     } catch (err: any) {
-      showToast(err.message || 'Failed to archive project.');
+      showToast(err.message || 'Failed to delete project.');
+    } finally {
+      setDeletingProject(false);
     }
   };
 
@@ -1280,6 +1539,7 @@ and external script injection has been eliminated.
 
   // Filtered Projects List
   const filteredProjects = projects.filter((p) => {
+    if (p.deletedAt || p.archivedAt) return false;
     const matchesSearch =
       p.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
       p.details.businessName.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -1305,6 +1565,46 @@ and external script injection has been eliminated.
     return matchesSearch && matchesStatus && matchesKind && matchesPartner && matchesClient && matchesTemplate;
   });
 
+  const filteredCampaigns = useMemo(() => {
+    if (!canManageCampaigns) return [];
+    if (kindFilter === 'pitch' || partnerFilter !== 'all' || (clientFilter !== 'all' && clientFilter !== 'prospects')) {
+      return [];
+    }
+    const q = searchQuery.trim().toLowerCase();
+    return campaigns.filter((c) => {
+      if (c.deletedAt) return false;
+      if (templateFilter !== 'all' && c.templateKey !== templateFilter) return false;
+      if (statusFilter !== 'all' && c.status !== statusFilter) return false;
+      if (q) {
+        const tplName = templates.find((t) => t.id === c.templateKey)?.name || '';
+        const matchesHeader =
+          c.name.toLowerCase().includes(q) ||
+          tplName.toLowerCase().includes(q);
+        const matchesItem = c.items.some((it) => {
+          const bName = (it.leadSnapshot?.business_name || it.label || '').toLowerCase();
+          const city = (it.leadSnapshot?.city || '').toLowerCase();
+          const slug = (it.slug || '').toLowerCase();
+          return bName.includes(q) || city.includes(q) || slug.includes(q);
+        });
+        if (!matchesHeader && !matchesItem) return false;
+      }
+      return true;
+    });
+  }, [canManageCampaigns, campaigns, kindFilter, partnerFilter, clientFilter, searchQuery, templateFilter, statusFilter, templates]);
+
+  const activeCampaign = useMemo(
+    () => campaigns.find((c) => c.id === activeCampaignId) || null,
+    [campaigns, activeCampaignId]
+  );
+
+  const handleNewWebsiteClick = () => {
+    if (canManageCampaigns) {
+      setNewWebsiteChoiceOpen(true);
+    } else {
+      handleOpenNewProject();
+    }
+  };
+
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Toast Notification */}
@@ -1325,6 +1625,9 @@ and external script injection has been eliminated.
             </h1>
             <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#F2F4F7] text-[#475467]">
               {projects.length} project{projects.length !== 1 ? 's' : ''}
+              {canManageCampaigns && campaigns.length > 0
+                ? ` · ${campaigns.length} campaign${campaigns.length !== 1 ? 's' : ''}`
+                : ''}
             </span>
           </div>
           <p className="text-xs text-[#667085] mt-1 max-w-xl">
@@ -1344,7 +1647,7 @@ and external script injection has been eliminated.
           </button>
           <button
             type="button"
-            onClick={() => handleOpenNewProject()}
+            onClick={handleNewWebsiteClick}
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold transition-all shadow-xs cursor-pointer shrink-0"
           >
             <Plus size={14} />
@@ -1429,10 +1732,57 @@ and external script injection has been eliminated.
         </div>
       </div>
 
-      {/* Projects List */}
+      {campaignLoadError && canManageCampaigns && (
+        <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle size={15} className="text-red-600 shrink-0 mt-0.5" />
+            <span>{campaignLoadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCampaignLoadError(null)}
+            className="text-red-700 hover:text-red-900 p-1 rounded cursor-pointer"
+            aria-label="Dismiss campaign error"
+          >
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      {/* Projects & Campaigns List */}
       {loading ? (
-        <div className="py-16 text-center text-xs text-[#667085]">Loading website projects...</div>
-      ) : filteredProjects.length === 0 ? (
+        <StudioCardGrid
+          minCardWidth={studioSettings.cardMinWidth ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth}
+        >
+          {Array.from({ length: studioSettings.maxConcurrentThumbnails ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails }).map((_, idx) => (
+            <div
+              key={`proj-skel-${idx}`}
+              className="bg-white rounded-[12px] border border-[#E5E7EB] overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.05)]"
+            >
+              <div className="p-3 space-y-2">
+                <div className="h-3.5 w-2/3 rounded bg-[#F3F4F6] studio-shimmer" />
+                <div className="h-3 w-1/2 rounded bg-[#F3F4F6] studio-shimmer" />
+                <div className="h-2.5 w-3/4 rounded bg-[#F3F4F6] studio-shimmer" />
+              </div>
+              <div className="aspect-[16/10] w-full border-t border-[#E5E7EB] bg-[#F3F4F6] studio-shimmer" />
+            </div>
+          ))}
+        </StudioCardGrid>
+      ) : loadError ? (
+        <div className="bg-white rounded-2xl p-10 text-center border border-[#FECACA] space-y-3">
+          <AlertCircle size={32} className="mx-auto text-[#DC2626]" />
+          <div className="font-bold text-sm text-[#101828]">Could not load website projects</div>
+          <p className="text-xs text-[#667085] max-w-md mx-auto">{loadError}</p>
+          <button
+            type="button"
+            onClick={() => loadData(false)}
+            className="px-3.5 py-1.5 bg-[#101828] hover:bg-black text-white text-xs font-semibold rounded-lg cursor-pointer inline-flex items-center gap-1.5"
+          >
+            <RefreshCw size={13} />
+            <span>Retry</span>
+          </button>
+        </div>
+      ) : filteredProjects.length === 0 && filteredCampaigns.length === 0 ? (
         <div className="bg-white rounded-2xl p-12 text-center border border-dashed border-black/10 space-y-3">
           <Globe size={36} className="mx-auto text-[#98A2B3]" />
           <div className="font-bold text-sm text-[#101828]">No website projects found</div>
@@ -1452,7 +1802,7 @@ and external script injection has been eliminated.
             </button>
             <button
               type="button"
-              onClick={() => handleOpenNewProject()}
+              onClick={handleNewWebsiteClick}
               className="px-3 py-1.5 bg-[#D92D50] text-white text-xs font-semibold rounded-lg hover:bg-[#C42447] cursor-pointer inline-flex items-center gap-1.5"
             >
               <Plus size={14} />
@@ -1461,223 +1811,265 @@ and external script injection has been eliminated.
           </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-          {filteredProjects.map((p) => {
-            const client = clients.find((c) => c.id === p.clientId);
-            const template = templates.find((t) => t.id === p.templateId);
-
-            const statusColor =
-              p.status === 'Approved'
-                ? 'bg-[#E7F8EF] text-[#12B76A] border-[#A6F4C5]'
-                : p.status === 'Shared'
-                ? 'bg-[#EFF8FF] text-[#175CD3] border-[#B2DDFF]'
-                : p.status === 'Changes requested'
-                ? 'bg-[#FEF6EE] text-[#F79009] border-[#FEE4E2]'
-                : p.status === 'Exported'
-                ? 'bg-[#F4F3FF] text-[#5925DC] border-[#D9D6FE]'
-                : 'bg-[#F2F4F7] text-[#475467] border-[#EAECF0]';
+        <StudioCardGrid
+          minCardWidth={studioSettings.cardMinWidth ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth}
+        >
+          {(() => {
+            const thumbEnabled =
+              studioSettings.previewThumbnailsEnabled ??
+              DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.previewThumbnailsEnabled;
+            const thumbVpW =
+              studioSettings.thumbnailViewportWidth ??
+              DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportWidth;
+            const thumbVpH =
+              studioSettings.thumbnailViewportHeight ??
+              DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportHeight;
+            const maxConc =
+              studioSettings.maxConcurrentThumbnails ??
+              DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails;
+            const rootMargin =
+              studioSettings.intersectionRootMargin ??
+              DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.intersectionRootMargin;
+            const timeoutMs =
+              studioSettings.thumbnailHandshakeTimeoutMs ??
+              DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailHandshakeTimeoutMs;
+            const resendMs =
+              studioSettings.thumbnailResendDelayMs ??
+              DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailResendDelayMs;
+            const warnThreshold =
+              studioSettings.daysLeftWarnThreshold ??
+              DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.daysLeftWarnThreshold;
+            const fallbackAccent =
+              studioSettings.themeColorPresets?.[0] || DEFAULT_THEME_COLOR_PRESETS[0];
 
             return (
-              <div
-                key={p.id}
-                className="bg-white rounded-2xl border border-black/10 overflow-hidden shadow-2xs hover:shadow-sm transition-all flex flex-col justify-between"
-              >
-                <div>
-                  {/* Card Header & Status */}
-                  <div className="p-4 border-b border-black/5 flex items-start justify-between gap-3">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-sm text-[#101828] line-clamp-1">{p.title}</span>
-                        {p.kind === 'pitch' && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                            Pitch Mockup
-                          </span>
-                        )}
-                        {p.mode === 'custom' && (
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#101828] text-white">
-                            Custom
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-xs text-[#475467]">
-                        <Building2 size={13} className="text-[#667085]" />
-                        {client ? (
-                          <span className="font-semibold text-[#101828]">{client.businessName}</span>
-                        ) : p.prospectName ? (
-                          <span className="text-[#101828] font-medium">Prospect: {p.prospectName}</span>
-                        ) : (
-                          <span className="text-[#667085] italic">Prospect / Unlinked</span>
-                        )}
-                      </div>
-                    </div>
+              <>
+                {filteredCampaigns.map((c) => {
+                  const tpl = templates.find((t) => t.id === c.templateKey);
+                  const brandColor = getTemplateAccentColor(tpl, fallbackAccent);
+                  const daysChip = getDaysLeftChip({
+                    expiresAt: c.expiresAt,
+                    status: c.status,
+                    warnThresholdDays: warnThreshold,
+                  });
+                  const chips = [
+                    { label: 'Campaign', tone: 'dark' as const },
+                    { label: `${c.itemCount} ${c.itemCount === 1 ? 'site' : 'sites'}`, tone: 'neutral' as const },
+                    ...(c.isDemo ? [{ label: 'Test', tone: 'warning' as const }] : []),
+                    ...(daysChip ? [daysChip] : []),
+                  ];
+                  const isHtmlCamp = tpl?.templateType === 'html';
+                  const campHtml = isHtmlCamp
+                    ? renderWebsiteTemplate(
+                        tpl.html,
+                        {
+                          businessName: c.name || 'Website Campaign',
+                          tagline: '',
+                          about: '',
+                          services: [],
+                          phone: '',
+                          email: '',
+                          address: '',
+                          openingHours: '',
+                          ctaText: 'Learn more',
+                          ctaLink: '',
+                        },
+                        {
+                          primaryColor: brandColor,
+                          secondaryColor: '#101828',
+                          fontStack: WEB_SAFE_FONTS[0].value,
+                        },
+                        { withRibbon: false }
+                      )
+                    : undefined;
 
-                    <div className="flex items-center gap-1.5 flex-wrap justify-end">
-                      {p.keepPermanently || p.status === 'Approved' ? (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
-                          Permanent
-                        </span>
-                      ) : p.status === 'Expired' ? (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 shrink-0">
-                          Expired
-                        </span>
-                      ) : p.expiresAt ? (
-                        (() => {
-                          const days = Math.ceil(
-                            (new Date(p.expiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
-                          );
-                          return (
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border shrink-0 ${
-                                days <= 7
-                                  ? 'bg-amber-50 text-amber-900 border-amber-300'
-                                  : 'bg-gray-50 text-gray-700 border-gray-200'
-                              }`}
-                            >
-                              {days <= 0 ? 'Expires today' : `${days} days left`}
+                  return (
+                    <StudioCard
+                      key={`campaign_${c.id}`}
+                      dataAttributes={{ 'data-studio-card': 'campaign', 'data-campaign-id': c.id }}
+                      title={c.name || 'Website Campaign'}
+                      brandColor={brandColor}
+                      statusChip={{ label: c.status, tone: getStatusChipTone(c.status) }}
+                      chips={chips}
+                      mutedLine={formatCardTemplateMeta(
+                        tpl,
+                        tpl?.version,
+                        tpl?.templateType || 'react'
+                      )}
+                      menuItems={[
+                        {
+                          label: 'Open campaign',
+                          icon: <Layers size={13} />,
+                          onClick: () => setActiveCampaignId(c.id),
+                        },
+                      ]}
+                      onOpen={() => setActiveCampaignId(c.id)}
+                      footerActionRow={
+                        <>
+                          <span className="text-[#6B7280] truncate">
+                            {c.activeCount} active - {c.totalViews}{' '}
+                            {c.totalViews === 1 ? 'view' : 'views'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setActiveCampaignId(c.id);
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#111827] hover:bg-black text-white font-semibold cursor-pointer shrink-0"
+                          >
+                            <LinkIcon size={11} />
+                            <span>Links</span>
+                          </button>
+                        </>
+                      }
+                      thumbnail={{
+                        mode: isHtmlCamp ? 'html' : 'react',
+                        previewUrl: tpl?.previewUrl || tpl?.manifest?.previewUrl || '',
+                        config: buildCampaignThumbnailConfig(tpl, c),
+                        html: campHtml,
+                        templateName: stripTemplatePrefix(tpl?.name || c.templateKey) || 'Campaign',
+                        accentColor: brandColor,
+                        enabled: thumbEnabled,
+                        viewportWidth: thumbVpW,
+                        viewportHeight: thumbVpH,
+                        maxConcurrent: maxConc,
+                        rootMargin,
+                        handshakeTimeoutMs: timeoutMs,
+                        resendDelayMs: resendMs,
+                      }}
+                    />
+                  );
+                })}
+
+                {filteredProjects.map((p) => {
+                  const client = clients.find((c) => c.id === p.clientId);
+                  const partner = partners.find((pt) => pt.id === p.partnerId);
+                  const template = templates.find((t) => t.id === p.templateId);
+                  const info = getProjectCardDisplayInfo(
+                    p,
+                    template,
+                    client,
+                    partner,
+                    studioSettings,
+                    fallbackAccent
+                  );
+                  const stats = computeProjectPreviewStats(p, info.businessLabel, previewLinks);
+
+                  const menuItems: StudioCardMenuItem[] = [
+                    {
+                      label: 'Edit & Build',
+                      icon: <Edit2 size={13} />,
+                      onClick: () => openProjectInBuilder(p),
+                    },
+                  ];
+                  if (info.isReact) {
+                    menuItems.push({
+                      label: 'Manage links',
+                      icon: <LinkIcon size={13} />,
+                      onClick: () => setLinksDrawerProjectId(p.id),
+                    });
+                  }
+                  menuItems.push({
+                    label: 'Reveal link',
+                    icon: <Share2 size={13} />,
+                    onClick: () => setRevealModalProject(p),
+                  });
+                  if (template && template.version > p.templateVersion) {
+                    menuItems.push({
+                      label: `Re-render (v${template.version})`,
+                      icon: <RefreshCw size={13} />,
+                      onClick: () => setRerenderModalProject({ project: p, template }),
+                    });
+                  }
+                  if (client && onOpenClientWorkspace) {
+                    menuItems.push({
+                      label: 'Open client workspace',
+                      icon: <Building2 size={13} />,
+                      onClick: () => onOpenClientWorkspace(client.id, client.businessName),
+                    });
+                  }
+                  menuItems.push(
+                    {
+                      label: 'Duplicate',
+                      icon: <Copy size={13} />,
+                      onClick: () => handleDuplicate(p),
+                    },
+                    {
+                      label: 'Delete',
+                      icon: <Trash2 size={13} />,
+                      destructive: true,
+                      onClick: () => handleRequestDeleteProject(p),
+                    }
+                  );
+
+                  const renderedHtmlPreview = !info.isReact
+                    ? template?.html
+                      ? renderWebsiteTemplate(template.html, p.details, p.brand, {
+                          withRibbon: false,
+                          variation: p.variation,
+                        })
+                      : p.renderedHtml || ''
+                    : undefined;
+
+                  return (
+                    <StudioCard
+                      key={p.id}
+                      dataAttributes={{ 'data-studio-card': 'project', 'data-project-id': p.id }}
+                      title={info.title}
+                      brandColor={info.brandColor}
+                      statusChip={info.statusChip}
+                      chips={info.chips}
+                      mutedLine={info.mutedLine}
+                      menuItems={menuItems}
+                      onOpen={() => openProjectInBuilder(p)}
+                      footerActionRow={
+                        info.isReact ? (
+                          <>
+                            <span className="text-[#6B7280] truncate">
+                              {stats.activeCount} active {stats.activeCount === 1 ? 'link' : 'links'} -{' '}
+                              {stats.totalViews} {stats.totalViews === 1 ? 'view' : 'views'}
                             </span>
-                          );
-                        })()
-                      ) : null}
-
-                      <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${statusColor} shrink-0`}>
-                        {p.status}
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Body & Specs */}
-                  <div className="p-4 space-y-3 text-xs">
-                    <div className="flex items-center justify-between text-[#667085]">
-                      <span>Template:</span>
-                      <span className="font-semibold text-[#101828]">
-                        {template?.name || 'Custom'} (v{p.templateVersion})
-                      </span>
-                    </div>
-
-                    {/* Template Update Available Alert */}
-                    {template && template.version > p.templateVersion && (
-                      <div className="p-2 rounded-xl bg-[#FEF0C7] border border-[#FEDF89] text-[#B54708] text-xs flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1 font-semibold text-[10px]">
-                          <RefreshCw size={11} className="text-[#B54708] shrink-0" />
-                          <span>v{template.version} update available</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setRerenderModalProject({ project: p, template })}
-                          className="px-2 py-0.5 rounded bg-[#B54708] hover:bg-[#93370D] text-white text-[10px] font-bold cursor-pointer transition-all shrink-0 shadow-2xs"
-                        >
-                          Re-render
-                        </button>
-                      </div>
-                    )}
-
-                    <div className="flex items-center justify-between text-[#667085]">
-                      <span>Project Version:</span>
-                      <span className="font-mono text-[#101828]">v{p.version}</span>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[#667085]">
-                      <span>Brand Primary:</span>
-                      <span className="flex items-center gap-1 font-mono">
-                        <span
-                          className="w-3.5 h-3.5 rounded-full border border-black/10 inline-block"
-                          style={{ backgroundColor: p.brand.primaryColor }}
-                        />
-                        {p.brand.primaryColor}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[#667085]">
-                      <span>Partner:</span>
-                      <select
-                        value={p.partnerId || ''}
-                        onChange={async (e) => {
-                          const val = e.target.value || null;
-                          await assignWebsiteProjectToPartner(p.id, val, 'Admin');
-                          await loadData();
-                        }}
-                        className="text-[11px] font-semibold text-[#101828] bg-transparent border-b border-dashed border-black/20 focus:outline-none cursor-pointer max-w-[140px] truncate"
-                        title="Assign to partner"
-                      >
-                        <option value="">None (Direct)</option>
-                        {partners.map((pt) => (
-                          <option key={pt.id} value={pt.id}>
-                            {pt.name}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Client Feedback Notice if changes requested */}
-                    {p.status === 'Changes requested' && p.clientFeedback && (
-                      <div className="p-2.5 rounded-xl bg-[#FEF6EE] border border-[#FEE4E2] text-[#B54708] text-[11px] space-y-1">
-                        <div className="font-bold flex items-center gap-1">
-                          <MessageSquare size={12} />
-                          <span>Client Feedback:</span>
-                        </div>
-                        <p className="line-clamp-2 italic">"{p.clientFeedback}"</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Card Actions */}
-                <div className="p-3 bg-[#FAFBFD] border-t border-black/5 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => openProjectInBuilder(p)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#D92D50] hover:bg-[#C42447] text-white font-semibold transition-all cursor-pointer shadow-2xs"
-                    >
-                      <Edit2 size={12} />
-                      <span>Edit &amp; Build</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => handleDuplicate(p)}
-                      className="p-1.5 rounded bg-white border border-black/10 text-[#475467] hover:text-[#101828] cursor-pointer"
-                      title="Duplicate Project"
-                    >
-                      <Copy size={13} />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setRevealModalProject(p)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white border border-black/15 text-[#344054] hover:text-[#101828] hover:bg-black/5 font-semibold transition-all cursor-pointer shadow-2xs"
-                      title="Generate or copy public reveal link"
-                    >
-                      <LinkIcon size={12} />
-                      <span>Reveal link</span>
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    {client && onOpenClientWorkspace && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenClientWorkspace(client.id, client.businessName)}
-                        className="text-[11px] text-[#667085] hover:text-[#101828] font-semibold cursor-pointer"
-                        title="Open Client Detail"
-                      >
-                        Client Detail &rarr;
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => handleArchive(p)}
-                      className="p-1 rounded text-[#98A2B3] hover:text-[#D92D50] hover:bg-[#FEECEB] transition-all cursor-pointer"
-                      title="Archive Project"
-                    >
-                      <Trash2 size={13} />
-                    </button>
-                  </div>
-                </div>
-              </div>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setLinksDrawerProjectId(p.id);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#111827] hover:bg-black text-white font-semibold cursor-pointer shrink-0"
+                            >
+                              <LinkIcon size={11} />
+                              <span>Links</span>
+                            </button>
+                          </>
+                        ) : p.status === 'Changes requested' && p.clientFeedback ? (
+                          <span className="text-[#B54708] font-medium truncate" title={p.clientFeedback}>
+                            Feedback: {p.clientFeedback}
+                          </span>
+                        ) : undefined
+                      }
+                      thumbnail={{
+                        mode: info.isReact ? 'react' : 'html',
+                        previewUrl: template?.previewUrl || template?.manifest?.previewUrl || '',
+                        config: info.isReact ? info.reactOutboundConfig : undefined,
+                        html: renderedHtmlPreview,
+                        templateName: stripTemplatePrefix(template?.name || p.title) || p.title,
+                        accentColor: info.brandColor,
+                        enabled: thumbEnabled,
+                        viewportWidth: thumbVpW,
+                        viewportHeight: thumbVpH,
+                        maxConcurrent: maxConc,
+                        rootMargin,
+                        handshakeTimeoutMs: timeoutMs,
+                        resendDelayMs: resendMs,
+                      }}
+                    />
+                  );
+                })}
+              </>
             );
-          })}
-        </div>
+          })()}
+        </StudioCardGrid>
       )}
 
       {/* ========================================================================= */}
@@ -1752,6 +2144,42 @@ and external script injection has been eliminated.
                       ) : null
                     )}
                   </h3>
+                  {selectedTemplate && (
+                    <div className="flex items-center gap-2 flex-wrap mt-0.5">
+                      <span className="text-[11px] font-medium text-[#667085]">
+                        Template: <strong className="text-[#101828]">{selectedTemplate.name}</strong>
+                      </span>
+                      {selectedTemplate.templateType === 'react' && selectedTemplate.manifest && (
+                        <ThemeColoursButton
+                          manifest={selectedTemplate.manifest}
+                          config={reactConfig}
+                          presetColors={themeColorPresets}
+                          onChangeColor={(fieldKey, hexValue) => {
+                            setReactConfig((prev) =>
+                              setNestedValue(normalizeToNestedConfig(prev), fieldKey, hexValue)
+                            );
+                            setTouchedReactKeys((prev) => {
+                              if (prev.has(fieldKey)) return prev;
+                              const next = new Set(prev);
+                              next.add(fieldKey);
+                              return next;
+                            });
+                          }}
+                          onResetColor={(fieldKey, defaultHex) => {
+                            setReactConfig((prev) =>
+                              setNestedValue(normalizeToNestedConfig(prev), fieldKey, defaultHex)
+                            );
+                            setTouchedReactKeys((prev) => {
+                              if (prev.has(fieldKey)) return prev;
+                              const next = new Set(prev);
+                              next.add(fieldKey);
+                              return next;
+                            });
+                          }}
+                        />
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Quick Client & Partner Assignment in Header */}
@@ -1911,6 +2339,8 @@ and external script injection has been eliminated.
                         onProjectTitleChange={setFormTitle}
                         otherProjects={projects.filter((p) => !activeProject || p.id !== activeProject.id)}
                         currentTemplateId={formTemplateId}
+                        isAdmin={resolvedRole === 'Admin'}
+                        presetColors={themeColorPresets}
                       />
                     </div>
                   ) : (
@@ -2298,7 +2728,15 @@ and external script injection has been eliminated.
                       </div>
                     </div>
 
-                    <div className="pt-3 flex justify-end">
+                    <div className="pt-3 flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={handleSaveDraft}
+                        disabled={saving}
+                        className="px-3.5 py-2 border border-black/15 bg-white text-[#101828] text-xs font-semibold rounded-lg hover:bg-black/5 transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        {saving ? 'Saving...' : 'Save as draft'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => setBuilderStep(2)}
@@ -2318,7 +2756,7 @@ and external script injection has been eliminated.
                     <div className="pb-2 border-b border-black/5">
                       <h4 className="text-sm font-bold text-[#101828]">Step 2: Choose Template</h4>
                       <p className="text-xs text-[#667085]">
-                        Select a base HTML template. Content and brand values carry over seamlessly.
+                        Select a template. Content and brand values carry over seamlessly.
                       </p>
                     </div>
 
@@ -2352,6 +2790,10 @@ and external script injection has been eliminated.
                       {templates.map((tpl) => {
                         const isSelected = formTemplateId === tpl.id;
                         const usedCount = templateUsageCounts[tpl.id] || 0;
+                        const resolvedGroups = [...(tpl.groups || tpl.manifest?.groups || [])].sort(
+                          (a, b) => (a.order ?? 0) - (b.order ?? 0)
+                        );
+                        const resolvedPreviewUrl = tpl.previewUrl || tpl.manifest?.previewUrl;
 
                         return (
                           <div
@@ -2377,45 +2819,56 @@ and external script injection has been eliminated.
                                 setVariants(varMap);
                               }
                             }}
-                            className={`p-4 rounded-xl border cursor-pointer transition-all ${
+                            className={`p-4 rounded-xl border cursor-pointer transition-all space-y-2.5 ${
                               isSelected
                                 ? 'border-[#D92D50] bg-[#FFF5F6] shadow-xs ring-1 ring-[#D92D50]'
                                 : 'border-black/10 bg-white hover:border-black/20'
                             }`}
                           >
-                            <div className="flex items-center justify-between mb-2">
-                              <div className="flex items-center gap-1.5">
-                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
                                   tpl.templateType === 'react'
                                     ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
                                     : 'bg-zinc-100 text-zinc-700'
                                 }`}>
                                   {tpl.templateType === 'react' ? 'React' : 'HTML'}
                                 </span>
-                                <span className="font-bold text-xs text-[#101828]">{tpl.name}</span>
+                                <span className="font-bold text-xs text-[#101828] truncate">{tpl.name}</span>
                               </div>
-                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#F2F4F7] text-[#475467]">
+                              <span className="text-[11px] font-medium text-[#667085] shrink-0">
                                 Used {usedCount}x
                               </span>
                             </div>
 
-                            <p className="text-xs text-[#667085] line-clamp-2 mb-3">
+                            <p className="text-xs text-[#667085] line-clamp-2">
                               {tpl.description || 'Clean responsive layout.'}
                             </p>
 
-                            <div className="flex flex-wrap gap-1">
-                              {tpl.nicheTags.map((t) => (
-                                <span key={t} className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-black/5 text-[#344054]">
-                                  {t}
-                                </span>
-                              ))}
-                            </div>
+                            {resolvedPreviewUrl && (
+                              <div className="text-[11px] text-[#475467] font-mono truncate" title={resolvedPreviewUrl}>
+                                {resolvedPreviewUrl}
+                              </div>
+                            )}
+
+                            {resolvedGroups.length > 0 && (
+                              <div className="text-[11px] text-[#475467] leading-snug">
+                                <span className="font-semibold text-[#101828]">Groups ({resolvedGroups.length}): </span>
+                                <span>{resolvedGroups.map((g) => g.label).join(' · ')}</span>
+                              </div>
+                            )}
+
+                            {tpl.nicheTags.length > 0 && (
+                              <div className="text-[10px] text-[#667085]">
+                                {tpl.nicheTags.join(' · ')}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
                     </div>
 
-                    <div className="pt-3 flex justify-between">
+                    <div className="pt-3 flex items-center justify-between gap-2 flex-wrap">
                       <button
                         type="button"
                         onClick={() => setBuilderStep(1)}
@@ -2423,14 +2876,24 @@ and external script injection has been eliminated.
                       >
                         &larr; Back to Details
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setBuilderStep(3)}
-                        className="px-4 py-2 bg-[#101828] text-white text-xs font-bold rounded-lg hover:bg-black transition-all cursor-pointer inline-flex items-center gap-1.5"
-                      >
-                        <span>Next: Brand &amp; Variations</span>
-                        <ChevronRight size={14} />
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSaveDraft}
+                          disabled={saving}
+                          className="px-3.5 py-2 border border-black/15 bg-white text-[#101828] text-xs font-semibold rounded-lg hover:bg-black/5 transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          {saving ? 'Saving...' : 'Save as draft'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBuilderStep(3)}
+                          className="px-4 py-2 bg-[#101828] text-white text-xs font-bold rounded-lg hover:bg-black transition-all cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <span>Next: Brand &amp; Variations</span>
+                          <ChevronRight size={14} />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2722,7 +3185,7 @@ and external script injection has been eliminated.
                       </div>
                     )}
 
-                    <div className="pt-3 flex justify-between">
+                    <div className="pt-3 flex items-center justify-between gap-2 flex-wrap">
                       <button
                         type="button"
                         onClick={() => setBuilderStep(2)}
@@ -2730,14 +3193,24 @@ and external script injection has been eliminated.
                       >
                         &larr; Back to Template
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setBuilderStep(4)}
-                        className="px-4 py-2 bg-[#101828] text-white text-xs font-bold rounded-lg hover:bg-black transition-all cursor-pointer inline-flex items-center gap-1.5"
-                      >
-                        <span>Next: Preview &amp; Publish</span>
-                        <ChevronRight size={14} />
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSaveDraft}
+                          disabled={saving}
+                          className="px-3.5 py-2 border border-black/15 bg-white text-[#101828] text-xs font-semibold rounded-lg hover:bg-black/5 transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          {saving ? 'Saving...' : 'Save as draft'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBuilderStep(4)}
+                          className="px-4 py-2 bg-[#101828] text-white text-xs font-bold rounded-lg hover:bg-black transition-all cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <span>Next: Preview &amp; Publish</span>
+                          <ChevronRight size={14} />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2874,13 +3347,15 @@ and external script injection has been eliminated.
                     {selectedTemplate?.templateType === 'react' && (
                       <ReactPreviewLinksPanel
                         projectId={activeProject?.id}
-                        projectLabel={
-                          (formTitle || '').trim() ||
-                          (businessName || '').trim() ||
-                          (outboundReactConfig?.details?.businessName && String(outboundReactConfig.details.businessName).trim()) ||
-                          activeProject?.title ||
-                          'Website Concept'
-                        }
+                        projectLabel={resolveSingleWebsiteBusinessLabel({
+                          reactDetailsBusinessName:
+                            outboundReactConfig?.details?.businessName ?? reactConfig?.details?.businessName,
+                          reactDetailsLogoText:
+                            outboundReactConfig?.details?.logoText ?? reactConfig?.details?.logoText,
+                          detailsBusinessName: businessName,
+                          formTitle,
+                          projectTitle: activeProject?.title,
+                        })}
                         alternateLabels={[
                           formTitle,
                           businessName,
@@ -2892,11 +3367,13 @@ and external script injection has been eliminated.
                         templatePreviewUrl={selectedTemplate.previewUrl || selectedTemplate.manifest?.previewUrl || ''}
                         outboundConfig={outboundReactConfig}
                         currentRole={currentRole}
+                        refreshKey={previewLinksRefreshKey}
+                        onLinksChanged={refreshPreviewLinks}
                         onNotify={showToast}
                       />
                     )}
 
-                    <div className="pt-3 flex justify-between">
+                    <div className="pt-3 flex items-center justify-between gap-2 flex-wrap">
                       <button
                         type="button"
                         onClick={() => setBuilderStep(3)}
@@ -2905,13 +3382,23 @@ and external script injection has been eliminated.
                         &larr; Back to Variations
                       </button>
 
-                      <button
-                        type="button"
-                        onClick={() => setBuilderStep(5)}
-                        className="px-3.5 py-1.5 bg-[#101828] text-white text-xs font-semibold rounded-lg hover:bg-black cursor-pointer inline-flex items-center gap-1"
-                      >
-                        <span>Next: Reveal &amp; Links &rarr;</span>
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSaveDraft}
+                          disabled={saving}
+                          className="px-3.5 py-1.5 border border-black/15 bg-white text-[#101828] text-xs font-semibold rounded-lg hover:bg-black/5 transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          {saving ? 'Saving...' : 'Save as draft'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBuilderStep(5)}
+                          className="px-3.5 py-1.5 bg-[#101828] text-white text-xs font-semibold rounded-lg hover:bg-black cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <span>Next: Reveal &amp; Links &rarr;</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3065,13 +3552,15 @@ and external script injection has been eliminated.
                       <div className="pt-2 border-t border-black/5">
                         <ReactPreviewLinksPanel
                           projectId={activeProject?.id}
-                          projectLabel={
-                            (formTitle || '').trim() ||
-                            (businessName || '').trim() ||
-                            (outboundReactConfig?.details?.businessName && String(outboundReactConfig.details.businessName).trim()) ||
-                            activeProject?.title ||
-                            'Website Concept'
-                          }
+                          projectLabel={resolveSingleWebsiteBusinessLabel({
+                            reactDetailsBusinessName:
+                              outboundReactConfig?.details?.businessName ?? reactConfig?.details?.businessName,
+                            reactDetailsLogoText:
+                              outboundReactConfig?.details?.logoText ?? reactConfig?.details?.logoText,
+                            detailsBusinessName: businessName,
+                            formTitle,
+                            projectTitle: activeProject?.title,
+                          })}
                           alternateLabels={[
                             formTitle,
                             businessName,
@@ -3083,6 +3572,8 @@ and external script injection has been eliminated.
                           templatePreviewUrl={selectedTemplate.previewUrl || selectedTemplate.manifest?.previewUrl || ''}
                           outboundConfig={outboundReactConfig}
                           currentRole={currentRole}
+                          refreshKey={previewLinksRefreshKey}
+                          onLinksChanged={refreshPreviewLinks}
                           onNotify={showToast}
                         />
                       </div>
@@ -3219,14 +3710,33 @@ and external script injection has been eliminated.
                       </div>
                     </div>
 
-                    <div className="pt-3 flex justify-between">
+                    <div className="pt-3 flex items-center justify-between gap-2 flex-wrap border-t border-black/5">
                       <button
                         type="button"
                         onClick={() => setBuilderStep(4)}
-                        className="px-3.5 py-1.5 border border-black/10 text-xs font-semibold rounded-lg hover:bg-black/5 cursor-pointer"
+                        className="px-3.5 py-2 border border-black/10 text-xs font-semibold rounded-lg hover:bg-black/5 cursor-pointer"
                       >
-                        &larr; Back to Preview &amp; Actions
+                        &larr; Back
                       </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSaveDraft}
+                          disabled={saving}
+                          className="px-3.5 py-2 border border-black/15 bg-white text-[#101828] text-xs font-semibold rounded-lg hover:bg-black/5 transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          {saving ? 'Saving...' : 'Save as draft'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveAndFinish}
+                          disabled={saving}
+                          className="px-4 py-2 rounded-lg bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold transition-all shadow-xs cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                        >
+                          <Check size={14} />
+                          <span>{saving ? 'Saving...' : 'Save and finish'}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3386,6 +3896,39 @@ and external script injection has been eliminated.
                       </div>
                     </div>
                   )
+                )}
+
+                {/* Always-visible Hosted Preview Links Panel in Project Detail View for React templates across all steps */}
+                {selectedTemplate?.templateType === 'react' && builderStep !== 4 && builderStep !== 5 && (
+                  <div className="p-3 bg-[#FAFBFD] border-t border-black/10 max-h-[260px] overflow-y-auto shrink-0">
+                    <ReactPreviewLinksPanel
+                      compact={true}
+                      projectId={activeProject?.id}
+                      projectLabel={resolveSingleWebsiteBusinessLabel({
+                        reactDetailsBusinessName:
+                          outboundReactConfig?.details?.businessName ?? reactConfig?.details?.businessName,
+                        reactDetailsLogoText:
+                          outboundReactConfig?.details?.logoText ?? reactConfig?.details?.logoText,
+                        detailsBusinessName: businessName,
+                        formTitle,
+                        projectTitle: activeProject?.title,
+                      })}
+                      alternateLabels={[
+                        formTitle,
+                        businessName,
+                        activeProject?.title || '',
+                        activeProject?.details?.businessName || '',
+                        String(outboundReactConfig?.details?.businessName || ''),
+                      ]}
+                      templateKey={selectedTemplate.id}
+                      templatePreviewUrl={selectedTemplate.previewUrl || selectedTemplate.manifest?.previewUrl || ''}
+                      outboundConfig={outboundReactConfig}
+                      currentRole={currentRole}
+                      refreshKey={previewLinksRefreshKey}
+                      onLinksChanged={refreshPreviewLinks}
+                      onNotify={showToast}
+                    />
+                  </div>
                 )}
               </div>
             </div>
@@ -3603,6 +4146,228 @@ and external script injection has been eliminated.
           </div>
         </div>
       )}
+      {/* Delete Project Confirmation Modal */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden border border-black/10 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#101828]">
+                  Delete &ldquo;{deleteTarget.title}&rdquo;?
+                </h3>
+                <p className="text-xs text-[#667085] mt-1">
+                  This soft-deletes the project and removes it from your active projects list immediately.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !deletingProject && setDeleteTarget(null)}
+                className="p-1 text-gray-400 hover:text-black rounded-lg cursor-pointer"
+                aria-label="Close delete dialog"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            {(() => {
+              const tpl = templates.find((t) => t.id === deleteTarget.templateId);
+              const isReactProj = tpl?.templateType === 'react' || deleteTarget.templateType === 'react';
+              if (!isReactProj) return null;
+              return (
+                <div className="p-3 rounded-xl bg-[#FAFBFD] border border-black/10 space-y-2">
+                  <p className="text-[11px] text-[#475467]">
+                    Supabase preview links are not deleted automatically when a project is deleted.
+                  </p>
+                  <label className="flex items-start gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={alsoRevokePreviewLinks}
+                      onChange={(e) => setAlsoRevokePreviewLinks(e.target.checked)}
+                      className="mt-0.5 accent-[#D92D50] rounded cursor-pointer"
+                    />
+                    <span className="text-xs font-semibold text-[#101828]">
+                      Also revoke its preview links?
+                      {deleteActiveLinksCount !== null && (
+                        <span className="block text-[11px] font-normal text-[#667085]">
+                          {deleteActiveLinksCount === 0
+                            ? 'No active preview links found for this project.'
+                            : `${deleteActiveLinksCount} active preview link${deleteActiveLinksCount === 1 ? '' : 's'} will be revoked.`}
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                </div>
+              );
+            })()}
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-black/5">
+              <button
+                type="button"
+                disabled={deletingProject}
+                onClick={() => setDeleteTarget(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-black/10 text-[#344054] hover:bg-black/5 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingProject}
+                onClick={handleConfirmDeleteProject}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-[#D92D50] hover:bg-[#C42447] text-white cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <Trash2 size={13} />
+                <span>{deletingProject ? 'Deleting...' : 'Delete project'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* New Website Entry Choice Modal (Admin & Account Manager only) */}
+      {newWebsiteChoiceOpen && canManageCampaigns && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden border border-black/10 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-bold text-[#101828]">New Website</h3>
+                <p className="text-xs text-[#667085] mt-0.5">
+                  Choose whether to craft a single website or generate a campaign for a lead list.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNewWebsiteChoiceOpen(false)}
+                className="p-1 text-gray-400 hover:text-black rounded-lg cursor-pointer"
+                aria-label="Close new website choice"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setNewWebsiteChoiceOpen(false);
+                  handleOpenNewProject();
+                }}
+                className="p-4 rounded-xl border border-black/10 bg-[#FAFBFD] hover:border-[#D92D50] hover:bg-[#FFF5F6] text-left transition-all cursor-pointer space-y-1.5"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-[#101828]">
+                  <Globe size={15} className="text-[#D92D50]" />
+                  <span>Single website</span>
+                </div>
+                <p className="text-[11px] text-[#667085] leading-snug">
+                  Build and customize one demo or client site in the step-by-step editor.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setNewWebsiteChoiceOpen(false);
+                  setCampaignWizardOpen(true);
+                }}
+                className="p-4 rounded-xl border border-black/10 bg-[#FAFBFD] hover:border-[#D92D50] hover:bg-[#FFF5F6] text-left transition-all cursor-pointer space-y-1.5"
+              >
+                <div className="flex items-center gap-2 text-xs font-bold text-[#101828]">
+                  <Layers size={15} className="text-[#D92D50]" />
+                  <span>Create websites for a lead list</span>
+                </div>
+                <p className="text-[11px] text-[#667085] leading-snug">
+                  Generate up to 200 hosted React preview websites in one campaign card.
+                </p>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Campaign Wizard Modal */}
+      {campaignWizardOpen && canManageCampaigns && (
+        <CampaignWizardModal
+          templates={templates}
+          onClose={() => setCampaignWizardOpen(false)}
+          onCreated={async () => {
+            setCampaignWizardOpen(false);
+            await loadData(true);
+          }}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* Campaign Detail Modal */}
+      {activeCampaign && canManageCampaigns && (
+        <CampaignDetailModal
+          campaign={activeCampaign}
+          templateName={
+            templates.find((t) => t.id === activeCampaign.templateKey)?.name ||
+            activeCampaign.templateKey
+          }
+          leads={leads}
+          canManage={canManageCampaigns}
+          onClose={() => setActiveCampaignId(null)}
+          onCampaignMutated={async () => {
+            await reloadCampaigns();
+          }}
+          onCampaignDeleted={async (deletedId) => {
+            setCampaigns((prev) => prev.filter((item) => item.id !== deletedId));
+            setActiveCampaignId(null);
+            try {
+              await reloadCampaigns();
+            } catch (reloadErr: any) {
+              setCampaignLoadError(
+                reloadErr?.message ||
+                  'Campaign was deleted, but reloading campaigns from Supabase failed.'
+              );
+            }
+          }}
+          onNotify={showToast}
+        />
+      )}
+
+      {/* Project Links Slide-Over Drawer (460 px) */}
+      {(() => {
+        const drawerProject = linksDrawerProjectId
+          ? projects.find((p) => p.id === linksDrawerProjectId) || null
+          : null;
+        if (!drawerProject) return null;
+        const drawerTemplate = templates.find((t) => t.id === drawerProject.templateId);
+        const drawerClient = clients.find((c) => c.id === drawerProject.clientId);
+        const drawerPartner = partners.find((pt) => pt.id === drawerProject.partnerId);
+        const drawerInfo = getProjectCardDisplayInfo(
+          drawerProject,
+          drawerTemplate,
+          drawerClient,
+          drawerPartner,
+          studioSettings,
+          studioSettings.themeColorPresets?.[0] || DEFAULT_THEME_COLOR_PRESETS[0]
+        );
+
+        return (
+          <ProjectLinksDrawer
+            open={true}
+            onClose={() => setLinksDrawerProjectId(null)}
+            title={drawerInfo.title}
+            subtitle={drawerInfo.mutedLine}
+            projectId={drawerProject.id}
+            projectLabel={drawerInfo.businessLabel}
+            alternateLabels={[
+              drawerProject.title || '',
+              drawerProject.details?.businessName || '',
+              String(drawerProject.reactConfig?.details?.businessName || ''),
+            ]}
+            templateKey={drawerProject.templateId}
+            templatePreviewUrl={drawerTemplate?.previewUrl || drawerTemplate?.manifest?.previewUrl || ''}
+            outboundConfig={drawerInfo.reactOutboundConfig}
+            currentRole={currentRole}
+            refreshKey={previewLinksRefreshKey}
+            onLinksChanged={refreshPreviewLinks}
+            onNotify={showToast}
+          />
+        );
+      })()}
     </div>
   );
 };
+

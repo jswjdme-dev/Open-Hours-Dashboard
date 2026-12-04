@@ -1,10 +1,195 @@
-import { TemplateSource, WebsiteTemplate, ReactTemplateManifest } from '../types/index.ts';
+import {
+  TemplateSource,
+  WebsiteTemplate,
+  ReactTemplateManifest,
+  GitHubRateLimitInfo,
+} from '../types/index.ts';
 import { allowedFetch } from './allowedHosts.ts';
 import { validateTemplateHtml } from './templateEngine.ts';
 import { validateReactTemplateManifest } from './reactTemplateManifest.ts';
 
 // Allowed regex for GitHub owner and repository names
 const GITHUB_NAME_REGEX = /^[A-Za-z0-9_.-]{1,100}$/;
+
+export const GITHUB_UNAUTH_HOURLY_LIMIT = 60;
+export const GITHUB_SCAN_CACHE_TTL_MS = 10 * 60 * 1000;
+export const GITHUB_RATE_LIMIT_FALLBACK_WINDOW_MS = 60 * 60 * 1000;
+export const MAX_HTML_FILE_BYTES = 300 * 1024;
+export const MAX_JSON_SIDECAR_BYTES = 50 * 1024;
+export const MAX_THUMBNAIL_BYTES = 200 * 1024;
+export const MAX_TREE_HTML_FILES = 100;
+export const RAW_FETCH_BATCH_SIZE = 10;
+
+export interface GitHubApiCallOptions {
+  onRateLimitUpdate?: (info: GitHubRateLimitInfo) => void;
+}
+
+export function buildGitHubScanCacheKey(
+  source: Pick<TemplateSource, 'owner' | 'repo' | 'branch' | 'folder'>
+): string {
+  const owner = (source.owner || '').trim().toLowerCase();
+  const repo = (source.repo || '').trim().toLowerCase();
+  const branch = (source.branch || 'main').trim();
+  const folder = (source.folder || '').trim().replace(/^\/+|\/+$/g, '');
+  return `${owner}/${repo}@${branch}/${folder}`;
+}
+
+export function formatGitHubResetTime(resetAtMs: number): string {
+  if (!Number.isFinite(resetAtMs) || resetAtMs <= 0) {
+    return '--:--';
+  }
+  const date = new Date(resetAtMs);
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
+export function buildPlainRateLimitMessage(resetAtMs: number): string {
+  const hhmm = formatGitHubResetTime(resetAtMs);
+  return `GitHub allows ${GITHUB_UNAUTH_HOURLY_LIMIT} requests per hour without sign-in. Try again at ${hhmm}. Raw template files do not use this limit, so React templates should rarely hit it.`;
+}
+
+export class GitHubRateLimitError extends Error {
+  rateLimit: GitHubRateLimitInfo;
+  technicalDetails: string;
+
+  constructor(rateLimit: GitHubRateLimitInfo, technicalDetails: string) {
+    super(buildPlainRateLimitMessage(rateLimit.resetAt));
+    this.name = 'GitHubRateLimitError';
+    this.rateLimit = rateLimit;
+    this.technicalDetails = technicalDetails;
+  }
+}
+
+export function extractGitHubRateLimitFromResponse(
+  response: Response,
+  bodyText?: string
+): GitHubRateLimitInfo | null {
+  const limitHeader = response.headers.get('x-ratelimit-limit');
+  const remainingHeader = response.headers.get('x-ratelimit-remaining');
+  const resetHeader = response.headers.get('x-ratelimit-reset');
+
+  const parsedLimit = limitHeader !== null ? Number(limitHeader) : NaN;
+  const parsedRemaining = remainingHeader !== null ? Number(remainingHeader) : NaN;
+  const parsedResetSec = resetHeader !== null ? Number(resetHeader) : NaN;
+
+  const isRateLimitStatus = response.status === 403 || response.status === 429;
+  const bodyIndicatesRateLimit =
+    typeof bodyText === 'string' && bodyText.toLowerCase().includes('rate limit');
+
+  if (Number.isNaN(parsedRemaining) && !(isRateLimitStatus && bodyIndicatesRateLimit) && response.status !== 429) {
+    return null;
+  }
+
+  const limit =
+    Number.isFinite(parsedLimit) && parsedLimit > 0
+      ? parsedLimit
+      : GITHUB_UNAUTH_HOURLY_LIMIT;
+
+  const remaining = Number.isFinite(parsedRemaining)
+    ? Math.max(0, parsedRemaining)
+    : 0;
+
+  const resetAt =
+    Number.isFinite(parsedResetSec) && parsedResetSec > 0
+      ? parsedResetSec * 1000
+      : Date.now() + GITHUB_RATE_LIMIT_FALLBACK_WINDOW_MS;
+
+  return {
+    limit,
+    remaining,
+    resetAt,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function sha1PureJs(bytes: Uint8Array): string {
+  const words: number[] = [];
+  for (let i = 0; i < bytes.length; i += 1) {
+    words[i >> 2] = (words[i >> 2] || 0) | (bytes[i] << (24 - (i % 4) * 8));
+  }
+  const bitLen = bytes.length * 8;
+  words[bitLen >> 5] = (words[bitLen >> 5] || 0) | (0x80 << (24 - (bitLen % 32)));
+  const totalWords = (((bytes.length + 8) >> 6) + 1) * 16;
+  while (words.length < totalWords) words.push(0);
+  words[totalWords - 1] = bitLen >>> 0;
+  words[totalWords - 2] = Math.floor(bitLen / 0x100000000);
+
+  let h0 = 0x67452301;
+  let h1 = 0xefcdab89;
+  let h2 = 0x98badcfe;
+  let h3 = 0x10325476;
+  let h4 = 0xc3d2e1f0;
+
+  const rotl = (n: number, s: number) => ((n << s) | (n >>> (32 - s))) >>> 0;
+  const w = new Array<number>(80);
+
+  for (let i = 0; i < words.length; i += 16) {
+    for (let j = 0; j < 16; j += 1) w[j] = words[i + j] || 0;
+    for (let j = 16; j < 80; j += 1) w[j] = rotl(w[j - 3] ^ w[j - 8] ^ w[j - 14] ^ w[j - 16], 1);
+
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+
+    for (let t = 0; t < 80; t += 1) {
+      let f = 0;
+      let k = 0;
+      if (t < 20) {
+        f = (b & c) | (~b & d);
+        k = 0x5a827999;
+      } else if (t < 40) {
+        f = b ^ c ^ d;
+        k = 0x6ed9eba1;
+      } else if (t < 60) {
+        f = (b & c) | (b & d) | (c & d);
+        k = 0x8f1bbcdc;
+      } else {
+        f = b ^ c ^ d;
+        k = 0xca62c1d6;
+      }
+      const temp = (rotl(a, 5) + f + e + k + w[t]) >>> 0;
+      e = d;
+      d = c;
+      c = rotl(b, 30);
+      b = a;
+      a = temp;
+    }
+
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+  }
+
+  return [h0, h1, h2, h3, h4]
+    .map((v) => v.toString(16).padStart(8, '0'))
+    .join('');
+}
+
+export async function computeGitBlobSha1Hex(content: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const payload = encoder.encode(content);
+  const header = encoder.encode(`blob ${payload.length}\0`);
+  const full = new Uint8Array(header.length + payload.length);
+  full.set(header, 0);
+  full.set(payload, header.length);
+
+  if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.subtle) {
+    try {
+      const digest = await globalThis.crypto.subtle.digest('SHA-1', full);
+      return Array.from(new Uint8Array(digest))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    } catch {
+      // Fallback to pure JS SHA-1
+    }
+  }
+  return sha1PureJs(full);
+}
 
 export interface ParseRepoResult {
   valid: boolean;
@@ -105,11 +290,12 @@ export interface GitHubRepoDetails {
 /**
  * Fetches GitHub repository details via GET /repos/{owner}/{repo}.
  * Detects default_branch and verifies repository is public and accessible.
- * Provides exact error messages for 404, rate limits (with reset time), and private repos.
+ * Extracts rate-limit headers from every api.github.com response.
  */
 export async function fetchGitHubRepoDetails(
   owner: string,
-  repo: string
+  repo: string,
+  options?: GitHubApiCallOptions
 ): Promise<GitHubRepoDetails> {
   const repoUrl = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
   let response: Response;
@@ -117,6 +303,7 @@ export async function fetchGitHubRepoDetails(
     response = await allowedFetch(
       repoUrl,
       {
+        cache: 'no-store',
         headers: {
           Accept: 'application/vnd.github.v3+json',
           'User-Agent': 'OpenHoursConsole/1.0',
@@ -128,20 +315,37 @@ export async function fetchGitHubRepoDetails(
     throw new Error(`Network error connecting to GitHub: ${err?.message || 'Unable to reach api.github.com'}`);
   }
 
+  const initialRateLimit = extractGitHubRateLimitFromResponse(response);
+  if (initialRateLimit) {
+    options?.onRateLimitUpdate?.(initialRateLimit);
+  }
+
   if (response.status === 404) {
     throw new Error(`Repository "${owner}/${repo}" was not found or is not public.`);
   }
 
-  if (response.status === 403) {
-    const rateRemaining = response.headers.get('x-ratelimit-remaining');
-    const rateReset = response.headers.get('x-ratelimit-reset');
-    const resetTime = rateReset ? new Date(parseInt(rateReset, 10) * 1000).toLocaleTimeString() : undefined;
+  if (response.status === 403 || response.status === 429) {
     const responseText = await response.text();
-    if (rateRemaining === '0' || responseText.toLowerCase().includes('rate limit')) {
-      const resetMsg = resetTime ? ` Rate limit resets at ${resetTime}.` : '';
-      throw new Error(
-        `GitHub API rate limit exceeded (60 requests/hour unauthenticated).${resetMsg} Please wait before connecting.`
-      );
+    const rateLimit = extractGitHubRateLimitFromResponse(response, responseText);
+    if (rateLimit) {
+      options?.onRateLimitUpdate?.(rateLimit);
+    }
+    if (
+      rateLimit &&
+      (rateLimit.remaining === 0 ||
+        response.status === 429 ||
+        responseText.toLowerCase().includes('rate limit'))
+    ) {
+      const technicalDetails = [
+        `HTTP ${response.status} ${response.statusText || ''}`.trim(),
+        `Endpoint: ${repoUrl}`,
+        `x-ratelimit-remaining: ${response.headers.get('x-ratelimit-remaining') ?? '0'}`,
+        `x-ratelimit-reset: ${response.headers.get('x-ratelimit-reset') ?? 'unknown'} (${formatGitHubResetTime(rateLimit.resetAt)})`,
+        responseText ? `Response: ${responseText.slice(0, 300)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      throw new GitHubRateLimitError(rateLimit, technicalDetails);
     }
     throw new Error(`Repository "${owner}/${repo}" access forbidden or repository is private.`);
   }
@@ -281,6 +485,7 @@ export interface ScannedTemplateItem {
   sizeBytes: number;
   status: TemplateScanStatus;
   validatorReason?: string;
+  errors?: string[];
   warnings?: string[];
   blobSha?: string;
   commitSha?: string;
@@ -302,6 +507,9 @@ export interface ScanDiagnostics {
   hasPackageJson: boolean;
   hasOhTemplateJson: boolean;
   ohTemplateJsonPath?: string;
+  ignoredHtmlCount?: number;
+  apiRequestCount?: number;
+  rawMode?: boolean;
   hint: string;
 }
 
@@ -311,35 +519,294 @@ export interface GitHubScanResult {
   items: ScannedTemplateItem[];
   totalFound: number;
   validCount: number;
+  ignoredHtmlCount?: number;
   diagnostics?: ScanDiagnostics;
   error?: string;
 }
 
+function buildRawGitHubUrl(
+  owner: string,
+  repo: string,
+  ref: string,
+  filePath: string,
+  cacheBust?: string | number
+): string {
+  const encodedPath = filePath
+    .split('/')
+    .filter(Boolean)
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  const baseUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(ref)}/${encodedPath}`;
+  if (cacheBust !== undefined && cacheBust !== '') {
+    return `${baseUrl}?t=${encodeURIComponent(String(cacheBust))}`;
+  }
+  return baseUrl;
+}
+
+/**
+ * Re-computes New / Update available / Unchanged status on cached or recently-imported scan items
+ * without making any GitHub requests.
+ */
+export function reconcileScannedItemsWithTemplates(
+  items: ScannedTemplateItem[],
+  sourceId: string,
+  existingTemplates: WebsiteTemplate[]
+): ScannedTemplateItem[] {
+  const sourceTemplates = existingTemplates.filter(
+    (t) => !t.archivedAt && t.source?.sourceId === sourceId
+  );
+
+  return items.map((item) => {
+    if (item.status === 'Invalid' || item.status === 'Missing in repo') {
+      return item;
+    }
+
+    const existing = sourceTemplates.find((t) => t.source?.path === item.path);
+    if (!existing) {
+      return {
+        ...item,
+        status: 'New' as TemplateScanStatus,
+        existingTemplateId: undefined,
+        existingVersion: undefined,
+      };
+    }
+
+    if (item.templateType === 'react' && item.manifest) {
+      const existingGroupsJson = JSON.stringify(
+        existing.groups || existing.manifest?.groups || []
+      );
+      const scannedGroupsJson = JSON.stringify(item.manifest.groups || []);
+      const isSame =
+        existing.source?.blobSha === item.blobSha &&
+        existingGroupsJson === scannedGroupsJson;
+      return {
+        ...item,
+        status: (isSame ? 'Unchanged' : 'Update available') as TemplateScanStatus,
+        existingTemplateId: existing.id,
+        existingVersion: existing.version,
+      };
+    }
+
+    const isSame = existing.source?.blobSha === item.blobSha;
+    return {
+      ...item,
+      status: (isSame ? 'Unchanged' : 'Update available') as TemplateScanStatus,
+      existingTemplateId: existing.id,
+      existingVersion: existing.version,
+    };
+  });
+}
+
+function buildScannedReactManifestItem(params: {
+  manifestPath: string;
+  rawText: string;
+  blobSha: string;
+  commitSha: string;
+  sourceTemplates: WebsiteTemplate[];
+}): ScannedTemplateItem {
+  const { manifestPath, rawText, blobSha, commitSha, sourceTemplates } = params;
+  const fileName = manifestPath.split('/').pop() || 'oh-template.json';
+  const fetchedBytes = new Blob([rawText]).size;
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return {
+      path: manifestPath,
+      fileName,
+      name: 'React template: Invalid manifest',
+      description: '',
+      nicheTags: ['React'],
+      sizeBytes: fetchedBytes,
+      status: 'Invalid',
+      validatorReason: 'Invalid JSON format in oh-template.json.',
+      blobSha,
+      commitSha,
+      templateType: 'react',
+    };
+  }
+
+  const validation = validateReactTemplateManifest(parsed);
+  const warnings = validation.warnings || [];
+  if (!validation.valid || !validation.manifest) {
+    return {
+      path: manifestPath,
+      fileName,
+      name: 'React template: Invalid manifest',
+      description: '',
+      nicheTags: ['React'],
+      sizeBytes: fetchedBytes,
+      status: 'Invalid',
+      validatorReason: validation.errors.join('; '),
+      errors: validation.errors,
+      warnings: warnings.length > 0 ? warnings : undefined,
+      blobSha,
+      commitSha,
+      templateType: 'react',
+      previewHost: validation.previewHost,
+      requiresDomainConfirmation: validation.requiresDomainConfirmation,
+    };
+  }
+
+  const existing = sourceTemplates.find((t) => t.source?.path === manifestPath);
+  const existingGroupsJson = JSON.stringify(
+    existing?.groups || existing?.manifest?.groups || []
+  );
+  const scannedGroupsJson = JSON.stringify(validation.manifest.groups || []);
+  let status: TemplateScanStatus = 'New';
+  if (existing) {
+    if (existing.source?.blobSha === blobSha && existingGroupsJson === scannedGroupsJson) {
+      status = 'Unchanged';
+    } else {
+      status = 'Update available';
+    }
+  }
+
+  return {
+    path: manifestPath,
+    fileName,
+    name: `React template: ${validation.manifest.name}`,
+    description: validation.manifest.description || '',
+    nicheTags: validation.manifest.tags || ['React', 'Config-driven'],
+    sizeBytes: fetchedBytes,
+    status,
+    warnings: warnings.length > 0 ? warnings : undefined,
+    blobSha,
+    commitSha,
+    html: '',
+    templateType: 'react',
+    manifest: validation.manifest,
+    previewUrl: validation.manifest.previewUrl,
+    previewHost: validation.previewHost,
+    requiresDomainConfirmation: validation.requiresDomainConfirmation,
+    existingTemplateId: existing?.id,
+    existingVersion: existing?.version,
+  };
+}
+
 /**
  * Scans a GitHub repository for templates:
- * 1. Makes ONE call to api.github.com/repos/{owner}/{repo}/git/trees/{branch}?recursive=1
- * 2. Filters *.html files under the specified folder (max 100 files)
- * 3. Fetches raw files from raw.githubusercontent.com PINNED to the commit/tree SHA (batches of 10, max 300 KB each)
- * 4. Checks sidecar .json or comment metadata and optional .png thumbnails (max 200 KB)
- * 5. Validates HTML with strict template rules (no script, event handlers, external links, etc.)
- * 6. Classifies as New, Update available, Unchanged, Missing in repo, or Invalid.
+ * 1. React-first raw fetch (0 api.github.com calls): tries raw.githubusercontent.com for
+ *    oh-template.json and public/site.config.json directly.
+ * 2. Fallback for HTML folders / non-root repos: makes ONE call to
+ *    GET api.github.com/repos/{owner}/{repo}/git/trees/{branch}?recursive=1
+ *    (reading x-ratelimit-* headers) and fetches all matched files via raw.githubusercontent.com.
  */
 export async function scanGitHubTemplateSource(
   source: TemplateSource,
-  existingTemplates: WebsiteTemplate[]
+  existingTemplates: WebsiteTemplate[],
+  options?: GitHubApiCallOptions
 ): Promise<GitHubScanResult> {
+  const cleanFolder = (source.folder || '').trim().replace(/^\/+|\/+$/g, '');
+  const prefix = cleanFolder.length > 0 ? `${cleanFolder}/` : '';
+  const sourceTemplates = existingTemplates.filter(
+    (t) => !t.archivedAt && t.source?.sourceId === source.id
+  );
+
+  // Step 1: React-first raw fetch (0 api.github.com requests)
+  // Include cache-busting query param + cache: 'no-store' to bypass Fastly CDN's 5-min branch cache
+  const scanBust = Date.now();
+  const rawManifestPath = prefix ? `${prefix}oh-template.json` : 'oh-template.json';
+  const rawSiteConfigPath = prefix ? `${prefix}public/site.config.json` : 'public/site.config.json';
+  const rawManifestUrl = buildRawGitHubUrl(source.owner, source.repo, source.branch, rawManifestPath, scanBust);
+  const rawSiteConfigUrl = buildRawGitHubUrl(source.owner, source.repo, source.branch, rawSiteConfigPath, scanBust);
+
+  try {
+    const [manifestRes, siteConfigRes] = await Promise.all([
+      allowedFetch(rawManifestUrl, { cache: 'no-store' }, 'github'),
+      allowedFetch(rawSiteConfigUrl, { cache: 'no-store' }, 'github').catch(() => null),
+    ]);
+
+    if (manifestRes.ok) {
+      const rawText = await manifestRes.text();
+      if (siteConfigRes && siteConfigRes.ok) {
+        // Consume optional site.config.json cleanly without failing if malformed
+        await siteConfigRes.text().catch(() => '');
+      }
+
+      const blobSha = await computeGitBlobSha1Hex(rawText);
+      const headSha = source.branch || 'main';
+      const item = buildScannedReactManifestItem({
+        manifestPath: rawManifestPath,
+        rawText,
+        blobSha,
+        commitSha: headSha,
+        sourceTemplates,
+      });
+
+      const scannedItems: ScannedTemplateItem[] = [item];
+      for (const existing of sourceTemplates) {
+        if (existing.source?.path && existing.source.path !== rawManifestPath) {
+          scannedItems.push({
+            path: existing.source.path,
+            fileName: existing.source.path.split('/').pop() || existing.source.path,
+            name: existing.name,
+            description: existing.description,
+            nicheTags: existing.nicheTags,
+            sizeBytes: 0,
+            status: 'Missing in repo',
+            validatorReason: 'Template file is no longer present in current repo branch.',
+            existingTemplateId: existing.id,
+            existingVersion: existing.version,
+            blobSha: existing.source.blobSha,
+            commitSha: existing.source.commitSha,
+          });
+        }
+      }
+
+      const validCount = scannedItems.filter(
+        (i) => i.status === 'New' || i.status === 'Update available' || i.status === 'Unchanged'
+      ).length;
+
+      return {
+        headSha,
+        scannedAt: new Date().toISOString(),
+        items: scannedItems,
+        totalFound: scannedItems.length,
+        validCount,
+        ignoredHtmlCount: 0,
+        diagnostics: {
+          branch: source.branch,
+          folder: cleanFolder,
+          totalTreeFiles: 0,
+          hasPackageJson: true,
+          hasOhTemplateJson: true,
+          ohTemplateJsonPath: rawManifestPath,
+          ignoredHtmlCount: 0,
+          apiRequestCount: 0,
+          rawMode: true,
+          hint: '',
+        },
+      };
+    }
+  } catch {
+    // Non-fatal: fall back to single-call git/trees scan
+  }
+
+  // Step 2: Single api.github.com tree call fallback for HTML templates or non-root layouts
   const treeUrl = `https://api.github.com/repos/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/git/trees/${encodeURIComponent(source.branch)}?recursive=1`;
 
   let response: Response;
   try {
-    response = await allowedFetch(treeUrl, {
-      headers: {
-        Accept: 'application/vnd.github.v3+json',
-        'User-Agent': 'OpenHoursConsole/1.0',
+    response = await allowedFetch(
+      treeUrl,
+      {
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/vnd.github.v3+json',
+          'User-Agent': 'OpenHoursConsole/1.0',
+        },
       },
-    }, 'github');
+      'github'
+    );
   } catch (err: any) {
     throw new Error(`Network error connecting to GitHub: ${err?.message || 'Unable to reach api.github.com'}`);
+  }
+
+  const initialRateLimit = extractGitHubRateLimitFromResponse(response);
+  if (initialRateLimit) {
+    options?.onRateLimitUpdate?.(initialRateLimit);
   }
 
   // Handle Rate Limiting & Not Found
@@ -347,16 +814,28 @@ export async function scanGitHubTemplateSource(
     throw new Error('Repository not found or not public');
   }
 
-  if (response.status === 403) {
-    const rateRemaining = response.headers.get('x-ratelimit-remaining');
-    const rateReset = response.headers.get('x-ratelimit-reset');
-    const resetTime = rateReset ? new Date(parseInt(rateReset, 10) * 1000).toLocaleTimeString() : undefined;
+  if (response.status === 403 || response.status === 429) {
     const responseText = await response.text();
-    if (rateRemaining === '0' || responseText.toLowerCase().includes('rate limit')) {
-      const resetMsg = resetTime ? ` Rate limit resets at ${resetTime}.` : '';
-      throw new Error(
-        `GitHub API rate limit exceeded (60 requests/hour unauthenticated).${resetMsg} Please wait before scanning again.`
-      );
+    const rateLimit = extractGitHubRateLimitFromResponse(response, responseText);
+    if (rateLimit) {
+      options?.onRateLimitUpdate?.(rateLimit);
+    }
+    if (
+      rateLimit &&
+      (rateLimit.remaining === 0 ||
+        response.status === 429 ||
+        responseText.toLowerCase().includes('rate limit'))
+    ) {
+      const technicalDetails = [
+        `HTTP ${response.status} ${response.statusText || ''}`.trim(),
+        `Endpoint: ${treeUrl}`,
+        `x-ratelimit-remaining: ${response.headers.get('x-ratelimit-remaining') ?? '0'}`,
+        `x-ratelimit-reset: ${response.headers.get('x-ratelimit-reset') ?? 'unknown'} (${formatGitHubResetTime(rateLimit.resetAt)})`,
+        responseText ? `Response: ${responseText.slice(0, 300)}` : '',
+      ]
+        .filter(Boolean)
+        .join(' | ');
+      throw new GitHubRateLimitError(rateLimit, technicalDetails);
     }
     throw new Error('Repository not found or not public');
   }
@@ -366,7 +845,7 @@ export async function scanGitHubTemplateSource(
   }
 
   const treeData = await response.json();
-  const headSha = treeData.sha || 'HEAD';
+  const headSha = treeData.sha || source.branch || 'HEAD';
   const treeEntries: Array<{
     path: string;
     mode: string;
@@ -375,47 +854,55 @@ export async function scanGitHubTemplateSource(
     size?: number;
   }> = Array.isArray(treeData.tree) ? treeData.tree : [];
 
-  // Normalize folder prefix (empty means repo root)
-  const cleanFolder = (source.folder || '').trim().replace(/^\/+|\/+$/g, '');
-  const prefix = cleanFolder.length > 0 ? `${cleanFolder}/` : '';
-
   // Check if repo has package.json or vite.config (app entry file indicators)
   const hasAppConfig = treeEntries.some((e) => {
     const p = e.path.toLowerCase();
     return p === 'package.json' || p.startsWith('vite.config');
   });
 
+  // Check if repo has oh-template.json at repo root (React template repo)
+  const hasRootOhTemplateJson = treeEntries.some(
+    (e) => e.type === 'blob' && e.path.toLowerCase() === 'oh-template.json'
+  );
+
+  // Track HTML helper/test pages ignored in React template repos
+  let ignoredHtmlCount = 0;
+
   // Filter HTML files under folder (if prefix provided; otherwise all HTML in repo)
   let htmlEntries = treeEntries.filter((entry) => {
     if (entry.type !== 'blob') return false;
     const lowerPath = entry.path.toLowerCase();
     if (!lowerPath.endsWith('.html') && !lowerPath.endsWith('.htm')) return false;
-    // When package.json or vite.config exists, root-level index.html is an app entry file, not a template candidate
-    if (hasAppConfig && (lowerPath === 'index.html' || lowerPath === 'index.htm')) {
+
+    const isRootIndex = lowerPath === 'index.html' || lowerPath === 'index.htm';
+    // When package.json, vite.config, or root oh-template.json exists, root-level index.html is an app entry file
+    if ((hasAppConfig || hasRootOhTemplateJson) && isRootIndex) {
       return false;
     }
+
+    if (hasRootOhTemplateJson) {
+      // In a React template repo, ignore HTML files from public/, src/, or any folder other than configured folder
+      if (prefix && entry.path.startsWith(prefix)) {
+        return true;
+      }
+      ignoredHtmlCount += 1;
+      return false;
+    }
+
     if (prefix) {
       return entry.path.startsWith(prefix);
     }
     return true;
   });
 
-  // Limit to max 100 files
-  if (htmlEntries.length > 100) {
-    htmlEntries = htmlEntries.slice(0, 100);
+  if (htmlEntries.length > MAX_TREE_HTML_FILES) {
+    htmlEntries = htmlEntries.slice(0, MAX_TREE_HTML_FILES);
   }
-
-  // Track templates currently imported from this source
-  const sourceTemplates = existingTemplates.filter(
-    (t) => !t.archivedAt && t.source?.sourceId === source.id
-  );
 
   const scannedItems: ScannedTemplateItem[] = [];
 
-  // Batch process HTML files in chunks of 10 to respect concurrency limits
-  const CHUNK_SIZE = 10;
-  for (let i = 0; i < htmlEntries.length; i += CHUNK_SIZE) {
-    const chunk = htmlEntries.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < htmlEntries.length; i += RAW_FETCH_BATCH_SIZE) {
+    const chunk = htmlEntries.slice(i, i + RAW_FETCH_BATCH_SIZE);
 
     const chunkResults = await Promise.all(
       chunk.map(async (entry) => {
@@ -424,7 +911,7 @@ export async function scanGitHubTemplateSource(
         const basePath = entry.path.replace(/\.html?$/i, '');
 
         // 1. Initial size check
-        if (sizeBytes > 300 * 1024) {
+        if (sizeBytes > MAX_HTML_FILE_BYTES) {
           return {
             path: entry.path,
             fileName,
@@ -440,7 +927,7 @@ export async function scanGitHubTemplateSource(
         }
 
         // 2. Fetch raw HTML content pinned to headSha
-        const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/${headSha}/${entry.path}`;
+        const rawUrl = buildRawGitHubUrl(source.owner, source.repo, headSha, entry.path);
 
         let html = '';
         try {
@@ -478,7 +965,7 @@ export async function scanGitHubTemplateSource(
 
         // Check fetched size
         const fetchedBytes = new Blob([html]).size;
-        if (fetchedBytes > 300 * 1024) {
+        if (fetchedBytes > MAX_HTML_FILE_BYTES) {
           return {
             path: entry.path,
             fileName,
@@ -505,6 +992,7 @@ export async function scanGitHubTemplateSource(
             sizeBytes: fetchedBytes,
             status: 'Invalid' as TemplateScanStatus,
             validatorReason: validation.errors.join('; '),
+            errors: validation.errors,
             blobSha: entry.sha,
             commitSha: headSha,
           };
@@ -515,13 +1003,12 @@ export async function scanGitHubTemplateSource(
         let templateDescription = '';
         let templateTags: string[] = [];
 
-        // Check for sidecar JSON
         const jsonEntry = treeEntries.find(
           (t) => t.type === 'blob' && t.path.toLowerCase() === `${basePath.toLowerCase()}.json`
         );
-        if (jsonEntry && (jsonEntry.size || 0) <= 50 * 1024) {
+        if (jsonEntry && (jsonEntry.size || 0) <= MAX_JSON_SIDECAR_BYTES) {
           try {
-            const jsonUrl = `https://raw.githubusercontent.com/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/${headSha}/${jsonEntry.path}`;
+            const jsonUrl = buildRawGitHubUrl(source.owner, source.repo, headSha, jsonEntry.path);
             const jsonRes = await allowedFetch(jsonUrl, {}, 'github');
             if (jsonRes.ok) {
               const jsonText = await jsonRes.text();
@@ -537,7 +1024,6 @@ export async function scanGitHubTemplateSource(
           }
         }
 
-        // Check for HTML comment metadata if still missing
         const commentMeta = parseTemplateCommentMeta(html);
         if (commentMeta.name && templateName === humanizeFileName(entry.path)) {
           templateName = commentMeta.name;
@@ -554,15 +1040,14 @@ export async function scanGitHubTemplateSource(
         const pngEntry = treeEntries.find(
           (t) => t.type === 'blob' && t.path.toLowerCase() === `${basePath.toLowerCase()}.png`
         );
-        if (pngEntry && (pngEntry.size || 0) <= 200 * 1024) {
+        if (pngEntry && (pngEntry.size || 0) <= MAX_THUMBNAIL_BYTES) {
           try {
-            const pngUrl = `https://raw.githubusercontent.com/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/${headSha}/${pngEntry.path}`;
+            const pngUrl = buildRawGitHubUrl(source.owner, source.repo, headSha, pngEntry.path);
             const pngRes = await allowedFetch(pngUrl, {}, 'github');
             if (pngRes.ok) {
               const buffer = await pngRes.arrayBuffer();
               const bytes = new Uint8Array(buffer);
-              if (bytes.length <= 200 * 1024 && isValidPngBytes(bytes)) {
-                // Convert to base64 data URL
+              if (bytes.length <= MAX_THUMBNAIL_BYTES && isValidPngBytes(bytes)) {
                 let binary = '';
                 const len = bytes.byteLength;
                 for (let b = 0; b < len; b++) {
@@ -617,7 +1102,7 @@ export async function scanGitHubTemplateSource(
   });
 
   for (const entry of manifestCandidates) {
-    const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(source.owner)}/${encodeURIComponent(source.repo)}/${headSha}/${entry.path}`;
+    const rawUrl = buildRawGitHubUrl(source.owner, source.repo, headSha, entry.path);
     try {
       const res = await allowedFetch(rawUrl, {}, 'github');
       if (!res.ok) {
@@ -637,79 +1122,15 @@ export async function scanGitHubTemplateSource(
         continue;
       }
       const rawText = await res.text();
-      const fetchedBytes = new Blob([rawText]).size;
-      let parsed: any;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        scannedItems.push({
-          path: entry.path,
-          fileName: entry.path.split('/').pop() || 'oh-template.json',
-          name: 'React template: Invalid manifest',
-          description: '',
-          nicheTags: ['React'],
-          sizeBytes: fetchedBytes,
-          status: 'Invalid',
-          validatorReason: 'Invalid JSON format in oh-template.json.',
+      scannedItems.push(
+        buildScannedReactManifestItem({
+          manifestPath: entry.path,
+          rawText,
           blobSha: entry.sha,
           commitSha: headSha,
-          templateType: 'react',
-        });
-        continue;
-      }
-
-      const validation = validateReactTemplateManifest(parsed);
-      const warnings = validation.warnings || [];
-      if (!validation.valid || !validation.manifest) {
-        scannedItems.push({
-          path: entry.path,
-          fileName: entry.path.split('/').pop() || 'oh-template.json',
-          name: 'React template: Invalid manifest',
-          description: '',
-          nicheTags: ['React'],
-          sizeBytes: fetchedBytes,
-          status: 'Invalid',
-          validatorReason: validation.errors.join('; '),
-          warnings: warnings.length > 0 ? warnings : undefined,
-          blobSha: entry.sha,
-          commitSha: headSha,
-          templateType: 'react',
-          previewHost: validation.previewHost,
-          requiresDomainConfirmation: validation.requiresDomainConfirmation,
-        });
-        continue;
-      }
-
-      const existing = sourceTemplates.find((t) => t.source?.path === entry.path);
-      let status: TemplateScanStatus = 'New';
-      if (existing) {
-        if (existing.source?.blobSha === entry.sha) {
-          status = 'Unchanged';
-        } else {
-          status = 'Update available';
-        }
-      }
-
-      scannedItems.push({
-        path: entry.path,
-        fileName: entry.path.split('/').pop() || 'oh-template.json',
-        name: `React template: ${validation.manifest.name}`,
-        description: validation.manifest.description || '',
-        nicheTags: validation.manifest.tags || ['React', 'Config-driven'],
-        sizeBytes: fetchedBytes,
-        status,
-        warnings: warnings.length > 0 ? warnings : undefined,
-        blobSha: entry.sha,
-        commitSha: headSha,
-        html: '',
-        templateType: 'react',
-        manifest: validation.manifest,
-        previewUrl: validation.manifest.previewUrl,
-        previewHost: validation.previewHost,
-        requiresDomainConfirmation: validation.requiresDomainConfirmation,
-        existingTemplateId: existing?.id,
-        existingVersion: existing?.version,
-      });
+          sourceTemplates,
+        })
+      );
     } catch (err: any) {
       scannedItems.push({
         path: entry.path,
@@ -782,6 +1203,9 @@ export async function scanGitHubTemplateSource(
     hasPackageJson,
     hasOhTemplateJson,
     ohTemplateJsonPath,
+    ignoredHtmlCount,
+    apiRequestCount: 1,
+    rawMode: false,
     hint,
   };
 
@@ -791,6 +1215,8 @@ export async function scanGitHubTemplateSource(
     items: scannedItems,
     totalFound: scannedItems.length,
     validCount,
+    ignoredHtmlCount,
     diagnostics,
   };
 }
+

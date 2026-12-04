@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useId } from 'react';
 import {
   Link as LinkIcon,
   Copy,
@@ -31,8 +31,14 @@ interface ReactPreviewLinksPanelProps {
   templatePreviewUrl: string;
   outboundConfig: Record<string, any>;
   currentRole?: Role;
+  compact?: boolean;
+  refreshKey?: number;
+  onLinksChanged?: () => void;
   onNotify?: (msg: string) => void;
 }
+
+const SLUG_PRIVACY_NOTICE =
+  'The address is based on the business name. Anyone who guesses it can view this page until it expires, so never put private data in the website content.';
 
 export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
   projectId,
@@ -42,13 +48,19 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
   templatePreviewUrl,
   outboundConfig,
   currentRole,
+  compact = false,
+  refreshKey = 0,
+  onLinksChanged,
   onNotify,
 }) => {
+  const daysInputId = useId();
+  const customSlugInputId = useId();
   const { profile } = useAuth();
   const resolvedRole = normalizeRole(currentRole ?? profile?.role ?? 'Admin');
   const canManageFullLink = resolvedRole === 'Admin' || resolvedRole === 'Account Manager';
 
   const [daysInput, setDaysInput] = useState<string>('');
+  const [customSlugInput, setCustomSlugInput] = useState<string>('');
   const [defaultDaysLoaded, setDefaultDaysLoaded] = useState<boolean>(false);
 
   const [links, setLinks] = useState<WebsitePreviewLink[]>([]);
@@ -65,6 +77,7 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
   const [justCreated, setJustCreated] = useState<{
     id: string;
     url: string;
+    slug?: string | null;
     expiresAt: string;
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -124,7 +137,7 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
 
   useEffect(() => {
     loadLinks();
-  }, [loadLinks]);
+  }, [loadLinks, refreshKey]);
 
   const handleCopyUrl = async (url: string, keyId: string) => {
     if (!canManageFullLink || !url) return;
@@ -151,6 +164,7 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
     }
 
     const effectiveLabel = (projectLabel || '').trim() || 'Website Concept';
+    const trimmedCustomSlug = customSlugInput.trim().toLowerCase();
 
     setCreating(true);
     try {
@@ -161,6 +175,7 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
         templatePreviewUrl,
         days: parsedDays,
         projectId,
+        ...(trimmedCustomSlug ? { slug: trimmedCustomSlug } : {}),
       });
 
       // Keep URL in memory only (never localStorage/audit log)
@@ -171,8 +186,10 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
       setJustCreated({
         id: result.link.id,
         url: result.previewUrl,
+        slug: result.slug ?? result.link.slug ?? null,
         expiresAt: result.expiresAt,
       });
+      setCustomSlugInput('');
 
       setLinks((prev) => [
         result.link,
@@ -180,6 +197,7 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
       ]);
       setListError(null);
       onNotify?.('Hosted preview link created.');
+      onLinksChanged?.();
 
       // Refresh rows from Supabase (including token) cleanly
       try {
@@ -222,6 +240,7 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
         setJustCreated(null);
       }
       onNotify?.('Hosted preview link revoked.');
+      onLinksChanged?.();
     } catch (err: any) {
       setActionError(err?.message || 'Failed to revoke hosted preview link.');
     } finally {
@@ -245,6 +264,7 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
         setJustCreated(null);
       }
       onNotify?.('Hosted preview link deleted.');
+      onLinksChanged?.();
     } catch (err: any) {
       setActionError(err?.message || 'Failed to delete hosted preview link.');
     } finally {
@@ -273,18 +293,20 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
   };
 
   return (
-    <div className="p-4 bg-white rounded-xl border border-black/10 space-y-4">
+    <div className={`${compact ? 'p-3 space-y-3' : 'p-4 space-y-4'} bg-white rounded-xl border border-black/10`}>
       <div className="flex items-start justify-between gap-2 flex-wrap">
         <div>
           <h5 className="text-xs font-bold text-[#101828] flex items-center gap-1.5">
             <LinkIcon size={14} className="text-[#D92D50]" />
             <span>Hosted Preview Links (Supabase)</span>
           </h5>
-          <p className="text-[11px] text-[#667085] mt-0.5">
-            {canManageFullLink
-              ? 'Create a shareable live URL from your current React template configuration.'
-              : 'View hosted preview link status and view activity for this project.'}
-          </p>
+          {!compact && (
+            <p className="text-[11px] text-[#667085] mt-0.5">
+              {canManageFullLink
+                ? 'Create a shareable live URL from your current React template configuration.'
+                : 'View hosted preview link status and view activity for this project.'}
+            </p>
+          )}
         </div>
 
         <button
@@ -301,16 +323,16 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
 
       {/* Create Action Row (Admin & Account Manager only) */}
       {canManageFullLink && (
-        <div className="p-3 bg-[#FAFBFD] rounded-xl border border-black/10 flex items-end gap-3 flex-wrap">
-          <div className="w-32 space-y-1">
+        <div className={`${compact ? 'p-2.5 gap-2' : 'p-3 gap-3'} bg-[#FAFBFD] rounded-xl border border-black/10 flex items-end flex-wrap`}>
+          <div className={`${compact ? 'w-20' : 'w-28'} space-y-1`}>
             <label
-              htmlFor="react-preview-days"
+              htmlFor={daysInputId}
               className="text-[11px] font-bold text-[#344054] block"
             >
               Expires (days)
             </label>
             <input
-              id="react-preview-days"
+              id={daysInputId}
               type="number"
               min={1}
               max={365}
@@ -322,14 +344,32 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
             />
           </div>
 
+          <div className={`${compact ? 'min-w-[130px] flex-1' : 'min-w-[160px] flex-1'} space-y-1`}>
+            <label
+              htmlFor={customSlugInputId}
+              className="text-[11px] font-bold text-[#344054] block"
+            >
+              Custom slug (optional)
+            </label>
+            <input
+              id={customSlugInputId}
+              type="text"
+              value={customSlugInput}
+              onChange={(e) => setCustomSlugInput(e.target.value)}
+              disabled={creating}
+              placeholder="Auto from business name"
+              className="w-full px-2.5 py-1.5 rounded-lg border border-black/10 bg-white text-xs font-mono text-[#101828] placeholder:font-sans focus:border-[#D92D50] focus:outline-none"
+            />
+          </div>
+
           <button
             type="button"
             onClick={handleCreatePreviewLink}
             disabled={creating || !defaultDaysLoaded || !templatePreviewUrl}
-            className="flex-1 min-w-[180px] py-2 px-4 rounded-xl bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold transition-all shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+            className="flex-1 min-w-[150px] py-2 px-3 rounded-xl bg-[#D92D50] hover:bg-[#C42447] text-white text-xs font-bold transition-all shadow-xs cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5"
           >
-            <LinkIcon size={14} />
-            <span>{creating ? 'Creating preview link...' : 'Create preview link'}</span>
+            <LinkIcon size={13} />
+            <span>{creating ? 'Creating...' : 'Create preview link'}</span>
           </button>
         </div>
       )}
@@ -355,27 +395,34 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
         </div>
       )}
 
-      {/* Newly Created Link Banner (full URL, Copy, Open-in-new-tab shown only to Admin & Account Manager) */}
+      {/* Newly Created Link Banner (full URL, Copy, Open shown only to Admin & Account Manager) */}
       {justCreated && canManageFullLink && (
         <div className="p-3.5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-2.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <span className="text-xs font-bold text-emerald-900">
-              Preview link ready
-            </span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-xs font-bold text-emerald-900">
+                Preview link ready
+              </span>
+              {justCreated.slug && (
+                <span className="px-2 py-0.5 rounded bg-white border border-emerald-200 font-mono text-[10px] font-semibold text-emerald-900">
+                  /{justCreated.slug}
+                </span>
+              )}
+            </div>
             <span className="text-[11px] font-medium text-emerald-800 inline-flex items-center gap-1">
               <Clock size={12} />
               <span>Expires {formatDate(justCreated.expiresAt)}</span>
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
             <input
               type="text"
               readOnly
               value={justCreated.url}
               onFocus={(e) => e.currentTarget.select()}
               aria-label="Created hosted preview URL"
-              className="flex-1 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white font-mono text-[11px] text-[#101828] focus:outline-none"
+              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white font-mono text-[11px] text-[#101828] focus:outline-none"
             />
             <button
               type="button"
@@ -389,18 +436,17 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
               href={justCreated.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="p-1.5 rounded-lg border border-emerald-300 bg-white text-[#101828] hover:bg-emerald-100 shrink-0"
+              className="px-3 py-1.5 rounded-lg border border-emerald-300 bg-white text-[#101828] hover:bg-emerald-100 text-xs font-bold inline-flex items-center gap-1.5 shrink-0"
               title="Open preview in new tab"
             >
-              <ExternalLink size={14} />
+              <ExternalLink size={13} />
+              <span>Open</span>
             </a>
           </div>
 
-          <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-950">
-            <p className="font-semibold">
-              Anyone with this link can view this website until it expires.
-            </p>
-          </div>
+          <p className="text-[11px] text-amber-950 leading-snug">
+            {SLUG_PRIVACY_NOTICE}
+          </p>
         </div>
       )}
 
@@ -410,11 +456,6 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
           <span className="text-[11px] font-bold text-[#667085] uppercase tracking-wider">
             Project Preview Links ({links.length})
           </span>
-          {canManageFullLink && links.some((l) => l.status === 'Active') && (
-            <span className="text-[10px] text-[#667085]">
-              Anyone with this link can view this website until it expires.
-            </span>
-          )}
         </div>
 
         {listError ? (
@@ -448,95 +489,123 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
               return (
                 <div
                   key={item.id}
-                  className="p-3 rounded-xl bg-[#FAFBFD] border border-black/10 flex items-center justify-between gap-3 flex-wrap"
+                  className="p-3 rounded-xl bg-[#FAFBFD] border border-black/10 space-y-2"
                 >
-                  <div className="space-y-1 min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs font-bold text-[#101828] truncate max-w-[220px]">
-                        {item.label || 'Untitled Preview'}
-                      </span>
-                      <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${statusClasses}`}>
-                        {item.status}
-                      </span>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-bold text-[#101828] truncate max-w-[200px]">
+                          {item.label || 'Untitled Preview'}
+                        </span>
+                        {item.slug ? (
+                          <span
+                            className="px-2 py-0.5 rounded bg-white border border-black/10 font-mono text-[10px] font-semibold text-[#344054]"
+                            title={`Slug: ${item.slug}`}
+                          >
+                            {item.slug}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded bg-black/5 font-mono text-[10px] text-[#667085]">
+                            token link
+                          </span>
+                        )}
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-semibold ${statusClasses}`}>
+                          {item.status}
+                        </span>
+                      </div>
+
+                      {canManageFullLink ? (
+                        <div className="text-[11px] text-[#667085] flex items-center gap-2 flex-wrap">
+                          <span>Created: {item.createdAt ? formatDate(item.createdAt) : '—'}</span>
+                          <span>&middot;</span>
+                          <span>Expires: {formatDate(item.expiresAt)}</span>
+                          <span>&middot;</span>
+                          <span className="inline-flex items-center gap-1">
+                            <Eye size={11} />
+                            <span>{item.viewCount} views</span>
+                          </span>
+                          <span>&middot;</span>
+                          <span>Last viewed: {formatDateTime(item.lastViewedAt)}</span>
+                        </div>
+                      ) : (
+                        <div className="text-[11px] text-[#667085] flex items-center gap-2 flex-wrap">
+                          <span className="inline-flex items-center gap-1">
+                            <Eye size={11} />
+                            <span>{item.viewCount} views</span>
+                          </span>
+                        </div>
+                      )}
                     </div>
 
-                    {canManageFullLink ? (
-                      <div className="text-[11px] text-[#667085] flex items-center gap-2 flex-wrap">
-                        <span>Created: {item.createdAt ? formatDate(item.createdAt) : '—'}</span>
-                        <span>&middot;</span>
-                        <span>Expires: {formatDate(item.expiresAt)}</span>
-                        <span>&middot;</span>
-                        <span className="inline-flex items-center gap-1">
-                          <Eye size={11} />
-                          <span>{item.viewCount} views</span>
-                        </span>
-                        <span>&middot;</span>
-                        <span>Last viewed: {formatDateTime(item.lastViewedAt)}</span>
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-[#667085] flex items-center gap-2 flex-wrap">
-                        <span className="inline-flex items-center gap-1">
-                          <Eye size={11} />
-                          <span>{item.viewCount} views</span>
-                        </span>
+                    {canManageFullLink && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {!isRevoked && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleRevoke(item.id)}
+                            title="Revoke preview link"
+                            className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white border border-black/10 text-[#344054] hover:text-amber-700 hover:bg-amber-50 hover:border-amber-200 transition-all cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                          >
+                            <Ban size={12} />
+                            <span>Revoke</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleDelete(item.id)}
+                          title="Delete preview link"
+                          className="p-1.5 rounded-lg text-[#667085] hover:text-red-600 hover:bg-red-50 transition-all cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 size={13} />
+                        </button>
                       </div>
                     )}
                   </div>
 
-                  {canManageFullLink && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {isActive && rowUrl && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => handleCopyUrl(rowUrl, item.id)}
-                            title="Copy hosted preview link"
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-all cursor-pointer disabled:opacity-50 ${
-                              copiedId === item.id
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
-                                : 'bg-white text-[#344054] border-black/10 hover:bg-black/5'
-                            }`}
-                          >
-                            {copiedId === item.id ? <Check size={12} /> : <Copy size={12} />}
-                            <span>{copiedId === item.id ? 'Copied' : 'Copy link'}</span>
-                          </button>
-
-                          <a
-                            href={rowUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            title="Open preview in new tab"
-                            aria-label="Open preview in new tab"
-                            className="p-1.5 rounded-lg bg-white border border-black/10 text-[#344054] hover:bg-black/5 transition-all"
-                          >
-                            <ExternalLink size={12} />
-                          </a>
-                        </>
-                      )}
-
-                      {!isRevoked && (
+                  {canManageFullLink && isActive && rowUrl && (
+                    <div className="space-y-1.5 pt-1 border-t border-black/5">
+                      <div className="flex items-center gap-1.5 flex-wrap sm:flex-nowrap">
+                        <input
+                          type="text"
+                          readOnly
+                          value={rowUrl}
+                          onFocus={(e) => e.currentTarget.select()}
+                          aria-label={`Hosted preview link for ${item.slug || item.label}`}
+                          className="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-black/10 bg-white font-mono text-[11px] text-[#101828] focus:outline-none"
+                        />
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => handleRevoke(item.id)}
-                          title="Revoke preview link"
-                          className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-white border border-black/10 text-[#344054] hover:text-amber-700 hover:bg-amber-50 hover:border-amber-200 transition-all cursor-pointer disabled:opacity-50 inline-flex items-center gap-1"
+                          onClick={() => handleCopyUrl(rowUrl, item.id)}
+                          title="Copy hosted preview link"
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 border transition-all cursor-pointer disabled:opacity-50 shrink-0 ${
+                            copiedId === item.id
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-300'
+                              : 'bg-white text-[#344054] border-black/10 hover:bg-black/5'
+                          }`}
                         >
-                          <Ban size={12} />
-                          <span>Revoke</span>
+                          {copiedId === item.id ? <Check size={12} /> : <Copy size={12} />}
+                          <span>{copiedId === item.id ? 'Copied' : 'Copy'}</span>
                         </button>
-                      )}
 
-                      <button
-                        type="button"
-                        disabled={isBusy}
-                        onClick={() => handleDelete(item.id)}
-                        title="Delete preview link"
-                        className="p-1.5 rounded-lg text-[#667085] hover:text-red-600 hover:bg-red-50 transition-all cursor-pointer disabled:opacity-50"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                        <a
+                          href={rowUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open preview in new tab"
+                          className="px-2.5 py-1 rounded-lg bg-white border border-black/10 text-[#344054] hover:bg-black/5 text-[11px] font-semibold inline-flex items-center gap-1 transition-all shrink-0"
+                        >
+                          <ExternalLink size={12} />
+                          <span>Open</span>
+                        </a>
+                      </div>
+
+                      <p className="text-[10px] text-[#667085] leading-snug">
+                        {SLUG_PRIVACY_NOTICE}
+                      </p>
                     </div>
                   )}
                 </div>

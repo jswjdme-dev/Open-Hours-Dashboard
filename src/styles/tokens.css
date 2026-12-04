@@ -107,6 +107,125 @@
   --color-border-subtle: #F3F4F6;
   --color-border-base: #E5E7EB;
   --color-border-input: #D1D5DB;
+
+  /* 10. Referral CTA Glow & Explainer Tokens */
+  --oh-glow-ring-width: 2px;
+  --oh-glow-halo-inset: -6px;
+  --oh-glow-ring-inset: -2px;
+  --oh-glow-halo-blur: 10px;
+  --oh-glow-spin-duration: 3s;
+  --oh-glow-halo-duration: 2.4s;
+  --oh-glow-halo-min-opacity: 0.5;
+  --oh-glow-halo-max-opacity: 0.9;
+  --oh-glow-halo-static-opacity: 0.65;
+
+  --oh-referral-btn-bg: #F8F7F7;
+  --oh-referral-btn-hover-bg: #ECEAEA;
+  --oh-referral-btn-text: var(--text-primary);
+  --oh-referral-btn-border: rgba(17, 24, 39, 0.12);
+
+  --oh-explainer-modal-max-w: 1100px;
+  --oh-explainer-modal-vw: 94vw;
+  --oh-explainer-modal-max-h: 90vh;
+  --oh-explainer-board-bg: #FAFAF9;
+  --oh-explainer-board-border: #E7E5E4;
+  --oh-explainer-card-bg: var(--color-card-bg);
+  --oh-explainer-card-border: #E7E5E4;
+  --oh-explainer-badge-bg: #1C1917;
+  --oh-explainer-badge-text: var(--text-inverse);
+  --oh-explainer-icon-bg: #F5F5F4;
+  --oh-explainer-icon-stroke: #1C1917;
+  --oh-explainer-arrow-stroke: #94A3B8;
+  --oh-explainer-text-primary: #1C1917;
+  --oh-explainer-text-secondary: #57534E;
+  --oh-explainer-text-muted: #78716C;
+  --oh-explainer-text-footnote: #A8A29E;
+  --oh-explainer-hover-bg: rgba(17, 24, 39, 0.05);
+
+  /* 11. Client Portal Welcome Flow Tokens */
+  --oh-welcome-bg: var(--color-card-bg);
+  --oh-welcome-text-primary: var(--text-primary);
+  --oh-welcome-text-secondary: var(--text-secondary);
+  --oh-welcome-text-muted: var(--text-muted);
+  --oh-welcome-cta-bg: #1F2124;
+  --oh-welcome-cta-hover: #111315;
+  --oh-welcome-cta-text: var(--text-inverse);
+  --oh-welcome-card-bg: var(--color-card-bg);
+  --oh-welcome-card-border: rgba(17, 24, 39, 0.08);
+  --oh-welcome-card-shadow: 0 8px 24px -6px rgba(15, 23, 42, 0.08), 0 2px 6px -1px rgba(15, 23, 42, 0.04);
+  --oh-welcome-tile-bg: var(--color-card-bg);
+  --oh-welcome-tile-border: rgba(17, 24, 39, 0.07);
+  --oh-welcome-online-dot: var(--status-success);
+  --oh-welcome-badge-pdf: var(--crimson);
+  --oh-welcome-badge-sheet: var(--status-success);
+  --oh-welcome-badge-slides: var(--status-warning);
+  --oh-welcome-glow-color: color-mix(in srgb, var(--accent) 26%, transparent);
+  --oh-welcome-badge-glow-color: color-mix(in srgb, var(--accent) 20%, transparent);
+  --oh-welcome-marquee-duration: 40s;
+
+  /* 12. Client Portal Phase 1 Shell & Home Tokens */
+  --oh-portal-bg-gradient:
+    radial-gradient(ellipse 75% 42% at 50% -8%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 65%),
+    linear-gradient(180deg, #F8FAFC 0%, var(--canvas-bg) 100%);
+  --oh-portal-topbar-bg: rgba(255, 255, 255, 0.82);
+  --oh-portal-topbar-border: rgba(15, 23, 42, 0.08);
+  --oh-portal-rail-bg: rgba(255, 255, 255, 0.72);
+  --oh-portal-rail-border: rgba(15, 23, 42, 0.07);
+  --oh-portal-rail-active-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+  --oh-portal-rail-active-text: var(--accent);
+  --oh-portal-dock-bg: rgba(255, 255, 255, 0.92);
+  --oh-portal-dock-shadow: 0 10px 30px -6px rgba(15, 23, 42, 0.14), 0 2px 8px -2px rgba(15, 23, 42, 0.06);
+
+  --oh-portal-card-bg: var(--color-card-bg);
+  --oh-portal-card-subtle-bg: #F8FAFC;
+  --oh-portal-card-border: rgba(15, 23, 42, 0.08);
+  --oh-portal-card-radius: 18px;
+  --oh-portal-card-radius-inner: 12px;
+  --oh-portal-card-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 4px 14px -4px rgba(15, 23, 42, 0.04);
+  --oh-portal-card-shadow-hover:
+    0 4px 10px -2px rgba(15, 23, 42, 0.06),
+    0 14px 28px -8px rgba(15, 23, 42, 0.08);
+
+  --oh-portal-hero-glow-a: color-mix(in srgb, var(--accent) 12%, transparent);
+  --oh-portal-hero-glow-b: color-mix(in srgb, var(--status-info) 8%, transparent);
+  --oh-portal-timeline-line: rgba(15, 23, 42, 0.10);
+  --oh-portal-ring-track: rgba(15, 23, 42, 0.08);
+  --oh-portal-skeleton-base: #EEF2F6;
+  --oh-portal-skeleton-highlight: #F8FAFC;
+
+  --oh-portal-avatar-bg: color-mix(in srgb, var(--accent) 12%, #FFFFFF);
+  --oh-portal-avatar-text: var(--accent);
+
+  --oh-type-display: clamp(1.625rem, 1.35rem + 1.1vw, 2.125rem);
+  --oh-type-title: 1.0625rem;
+  --oh-type-body: 0.875rem;
+  --oh-type-caption: 0.75rem;
+}
+
+/* Dark portal theme overrides when .dark or [data-theme="dark"] is active */
+.dark,
+[data-theme="dark"] {
+  --oh-referral-btn-bg: var(--navy-sidebar);
+  --oh-referral-btn-hover-bg: var(--navy-hover);
+  --oh-referral-btn-text: var(--text-inverse);
+  --oh-referral-btn-border: var(--navy-divider);
+
+  --oh-explainer-board-bg: var(--navy-sidebar);
+  --oh-explainer-board-border: var(--navy-divider);
+  --oh-explainer-card-bg: var(--navy-hover);
+  --oh-explainer-card-border: var(--navy-divider);
+  --oh-explainer-badge-bg: var(--accent);
+  --oh-explainer-badge-text: var(--text-inverse);
+  --oh-explainer-icon-bg: var(--navy-active);
+  --oh-explainer-icon-stroke: var(--navy-text);
+  --oh-explainer-arrow-stroke: var(--navy-muted);
+  --oh-explainer-text-primary: var(--text-inverse);
+  --oh-explainer-text-secondary: var(--navy-text);
+  --oh-explainer-text-muted: var(--navy-muted);
+  --oh-explainer-text-footnote: var(--navy-muted);
+  --oh-explainer-hover-bg: rgba(255, 255, 255, 0.08);
 }
 
 /* ========================================================================= */

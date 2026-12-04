@@ -11,10 +11,13 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import {
+  DEFAULT_THEME_COLOR_PRESETS,
+  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS,
   getWebsiteStudioSettings,
   saveWebsiteStudioSettings,
 } from '../../data/repo.ts';
 import { DEFAULT_ALLOWED_PREVIEW_DOMAINS } from '../../lib/customWebsiteValidation.ts';
+import { expandHexForPicker, isValidHexColor } from '../../lib/reactTemplateManifest.ts';
 
 export const WebsiteStudioSettingsManager: React.FC = () => {
   const [templateRepo, setTemplateRepo] = useState('');
@@ -22,6 +25,36 @@ export const WebsiteStudioSettingsManager: React.FC = () => {
   const [demoLifetimeDays, setDemoLifetimeDays] = useState<number>(60);
   const [revealIntroPrefix, setRevealIntroPrefix] = useState<string>('Prepared for');
   const [revealIntroSuffix, setRevealIntroSuffix] = useState<string>('by Open Hours');
+  const [themeColorPresets, setThemeColorPresets] = useState<string[]>([...DEFAULT_THEME_COLOR_PRESETS]);
+  const [previewThumbnailsEnabled, setPreviewThumbnailsEnabled] = useState<boolean>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.previewThumbnailsEnabled
+  );
+  const [thumbnailViewportWidth, setThumbnailViewportWidth] = useState<number>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportWidth
+  );
+  const [thumbnailViewportHeight, setThumbnailViewportHeight] = useState<number>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportHeight
+  );
+  const [maxConcurrentThumbnails, setMaxConcurrentThumbnails] = useState<number>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails
+  );
+  const [cardMinWidth, setCardMinWidth] = useState<number>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth
+  );
+  const [daysLeftWarnThreshold, setDaysLeftWarnThreshold] = useState<number>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.daysLeftWarnThreshold
+  );
+  const [intersectionRootMargin, setIntersectionRootMargin] = useState<string>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.intersectionRootMargin
+  );
+  const [thumbnailHandshakeTimeoutMs, setThumbnailHandshakeTimeoutMs] = useState<number>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailHandshakeTimeoutMs
+  );
+  const [thumbnailResendDelayMs, setThumbnailResendDelayMs] = useState<number>(
+    DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailResendDelayMs
+  );
+  const [newPresetColorInput, setNewPresetColorInput] = useState('#2563EB');
+  const [presetColorError, setPresetColorError] = useState<string | null>(null);
   const [newDomainInput, setNewDomainInput] = useState('');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -45,6 +78,36 @@ export const WebsiteStudioSettingsManager: React.FC = () => {
       setDemoLifetimeDays(settings.demoLifetimeDays ?? 60);
       setRevealIntroPrefix(settings.revealIntroPrefix ?? 'Prepared for');
       setRevealIntroSuffix(settings.revealIntroSuffix ?? 'by Open Hours');
+      setThemeColorPresets(
+        settings.themeColorPresets && settings.themeColorPresets.length > 0
+          ? settings.themeColorPresets
+          : [...DEFAULT_THEME_COLOR_PRESETS]
+      );
+      setPreviewThumbnailsEnabled(
+        settings.previewThumbnailsEnabled ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.previewThumbnailsEnabled
+      );
+      setThumbnailViewportWidth(
+        settings.thumbnailViewportWidth ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportWidth
+      );
+      setThumbnailViewportHeight(
+        settings.thumbnailViewportHeight ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportHeight
+      );
+      setMaxConcurrentThumbnails(
+        settings.maxConcurrentThumbnails ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails
+      );
+      setCardMinWidth(settings.cardMinWidth ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth);
+      setDaysLeftWarnThreshold(
+        settings.daysLeftWarnThreshold ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.daysLeftWarnThreshold
+      );
+      setIntersectionRootMargin(
+        settings.intersectionRootMargin ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.intersectionRootMargin
+      );
+      setThumbnailHandshakeTimeoutMs(
+        settings.thumbnailHandshakeTimeoutMs ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailHandshakeTimeoutMs
+      );
+      setThumbnailResendDelayMs(
+        settings.thumbnailResendDelayMs ?? DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailResendDelayMs
+      );
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to load settings');
     } finally {
@@ -71,6 +134,41 @@ export const WebsiteStudioSettingsManager: React.FC = () => {
     setAllowedDomains([...DEFAULT_ALLOWED_PREVIEW_DOMAINS]);
   };
 
+  const handleAddPresetColor = () => {
+    const trimmed = newPresetColorInput.trim();
+    if (!isValidHexColor(trimmed)) {
+      setPresetColorError('Enter a valid hex colour (#rgb or #rrggbb).');
+      return;
+    }
+    setPresetColorError(null);
+    const upper = trimmed.toUpperCase();
+    if (themeColorPresets.some((c) => c.toUpperCase() === upper)) {
+      return;
+    }
+    setThemeColorPresets([...themeColorPresets, upper]);
+  };
+
+  const handleRemovePresetColor = (hexToRemove: string) => {
+    setThemeColorPresets((prev) => prev.filter((c) => c !== hexToRemove));
+  };
+
+  const handleResetPresetColors = () => {
+    setPresetColorError(null);
+    setThemeColorPresets([...DEFAULT_THEME_COLOR_PRESETS]);
+  };
+
+  const handleResetCardSettings = () => {
+    setPreviewThumbnailsEnabled(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.previewThumbnailsEnabled);
+    setThumbnailViewportWidth(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportWidth);
+    setThumbnailViewportHeight(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportHeight);
+    setMaxConcurrentThumbnails(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails);
+    setCardMinWidth(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth);
+    setDaysLeftWarnThreshold(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.daysLeftWarnThreshold);
+    setIntersectionRootMargin(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.intersectionRootMargin);
+    setThumbnailHandshakeTimeoutMs(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailHandshakeTimeoutMs);
+    setThumbnailResendDelayMs(DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailResendDelayMs);
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
@@ -84,6 +182,16 @@ export const WebsiteStudioSettingsManager: React.FC = () => {
         demoLifetimeDays: Number(demoLifetimeDays) || 60,
         revealIntroPrefix: revealIntroPrefix.trim() || 'Prepared for',
         revealIntroSuffix: revealIntroSuffix.trim() || 'by Open Hours',
+        themeColorPresets,
+        previewThumbnailsEnabled,
+        thumbnailViewportWidth,
+        thumbnailViewportHeight,
+        maxConcurrentThumbnails,
+        cardMinWidth,
+        daysLeftWarnThreshold,
+        intersectionRootMargin,
+        thumbnailHandshakeTimeoutMs,
+        thumbnailResendDelayMs,
       });
       setSavedMsg('Website Studio settings saved successfully.');
       setTimeout(() => setSavedMsg(null), 3000);
@@ -310,10 +418,243 @@ export const WebsiteStudioSettingsManager: React.FC = () => {
             </div>
           </div>
 
+          {/* Card 5: Theme Colour Presets */}
+          <div className="p-5 rounded-2xl bg-[#FAFAFC] border border-black/5 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <label className="block text-xs font-bold text-[#101828]">
+                  Theme Colour Presets
+                </label>
+                <p className="text-xs text-[#667085] mt-0.5">
+                  Clickable preset swatches shown inside the Website Studio "Theme colours" popover.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleResetPresetColors}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#667085] hover:text-[#101828] transition-colors cursor-pointer"
+              >
+                <RotateCcw size={12} />
+                <span>Reset to defaults</span>
+              </button>
+            </div>
+
+            {themeColorPresets.length === 0 ? (
+              <div className="p-4 rounded-xl bg-white border border-dashed border-black/15 text-xs text-[#667085] text-center">
+                No preset colours configured. Add a swatch below or click Reset to defaults.
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {themeColorPresets.map((hex) => (
+                  <span
+                    key={hex}
+                    className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white border border-black/10 text-xs font-mono text-[#101828] shadow-2xs"
+                  >
+                    <span
+                      className="w-4 h-4 rounded-full border border-black/15 shrink-0"
+                      style={{ backgroundColor: hex }}
+                    />
+                    <span>{hex}</span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePresetColor(hex)}
+                      disabled={themeColorPresets.length <= 1}
+                      className="p-0.5 hover:text-[#B42318] text-[#98A2B3] transition-colors cursor-pointer disabled:opacity-30"
+                      title={`Remove ${hex}`}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-black/5 space-y-1.5">
+              <div className="flex items-center gap-2 max-w-md flex-wrap">
+                <input
+                  type="color"
+                  value={expandHexForPicker(newPresetColorInput, '#2563EB')}
+                  onChange={(e) => {
+                    setPresetColorError(null);
+                    setNewPresetColorInput(e.target.value.toUpperCase());
+                  }}
+                  aria-label="Pick preset colour"
+                  className="w-9 h-9 p-0.5 rounded-lg border border-black/15 bg-white cursor-pointer"
+                />
+                <input
+                  type="text"
+                  value={newPresetColorInput}
+                  onChange={(e) => {
+                    setNewPresetColorInput(e.target.value);
+                    if (presetColorError && isValidHexColor(e.target.value)) {
+                      setPresetColorError(null);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAddPresetColor();
+                    }
+                  }}
+                  placeholder="#2563EB"
+                  maxLength={7}
+                  className="w-32 px-3 py-1.5 text-xs font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddPresetColor}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-semibold bg-white border border-black/15 text-[#101828] hover:bg-black/5 transition-colors cursor-pointer"
+                >
+                  <Plus size={14} />
+                  <span>Add Swatch</span>
+                </button>
+              </div>
+              {presetColorError && (
+                <p className="text-[11px] font-medium text-[#B42318]">{presetColorError}</p>
+              )}
+            </div>
+          </div>
+
+          {/* Card 6: Cards & Live Thumbnails */}
+          <div className="p-5 rounded-2xl bg-[#FAFAFC] border border-black/5 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <label className="block text-xs font-bold text-[#101828]">
+                  Cards &amp; Live Thumbnails
+                </label>
+                <p className="text-xs text-[#667085] mt-0.5">
+                  Configure compact grid layout and lazy-loaded sandboxed live previews in Website Studio Projects and Templates.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleResetCardSettings}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#667085] hover:text-[#101828] transition-colors cursor-pointer"
+              >
+                <RotateCcw size={12} />
+                <span>Reset to defaults</span>
+              </button>
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-white border border-black/10 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={previewThumbnailsEnabled}
+                onChange={(e) => setPreviewThumbnailsEnabled(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-[#D92D50] rounded"
+              />
+              <div className="text-xs">
+                <span className="font-bold text-[#101828] block">Enable live preview thumbnails on cards</span>
+                <span className="text-[11px] text-[#667085]">
+                  When turned off, cards display a lightweight static placeholder with template name and brand dot instead of mounting iframes.
+                </span>
+              </div>
+            </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#344054]">Min card width (px)</label>
+                <input
+                  type="number"
+                  min={200}
+                  max={480}
+                  value={cardMinWidth}
+                  onChange={(e) => setCardMinWidth(parseInt(e.target.value, 10) || 260)}
+                  className="w-full px-3 py-1.5 font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#344054]">Max concurrent loads</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  value={maxConcurrentThumbnails}
+                  onChange={(e) => setMaxConcurrentThumbnails(parseInt(e.target.value, 10) || 4)}
+                  className="w-full px-3 py-1.5 font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#344054]">Days left warning (&lt; N)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={90}
+                  value={daysLeftWarnThreshold}
+                  onChange={(e) => setDaysLeftWarnThreshold(parseInt(e.target.value, 10) || 7)}
+                  className="w-full px-3 py-1.5 font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#344054]">Lazy-load margin</label>
+                <input
+                  type="text"
+                  value={intersectionRootMargin}
+                  onChange={(e) => setIntersectionRootMargin(e.target.value)}
+                  placeholder="200px"
+                  className="w-full px-3 py-1.5 font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#344054]">Viewport width (px)</label>
+                <input
+                  type="number"
+                  min={640}
+                  max={2560}
+                  value={thumbnailViewportWidth}
+                  onChange={(e) => setThumbnailViewportWidth(parseInt(e.target.value, 10) || 1280)}
+                  className="w-full px-3 py-1.5 font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#344054]">Viewport height (px)</label>
+                <input
+                  type="number"
+                  min={400}
+                  max={1600}
+                  value={thumbnailViewportHeight}
+                  onChange={(e) => setThumbnailViewportHeight(parseInt(e.target.value, 10) || 800)}
+                  className="w-full px-3 py-1.5 font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#344054]">Handshake timeout (ms)</label>
+                <input
+                  type="number"
+                  min={1000}
+                  max={30000}
+                  value={thumbnailHandshakeTimeoutMs}
+                  onChange={(e) => setThumbnailHandshakeTimeoutMs(parseInt(e.target.value, 10) || 8000)}
+                  className="w-full px-3 py-1.5 font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block text-[11px] font-bold text-[#344054]">Config resend delay (ms)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={5000}
+                  value={thumbnailResendDelayMs}
+                  onChange={(e) => setThumbnailResendDelayMs(parseInt(e.target.value, 10) || 500)}
+                  className="w-full px-3 py-1.5 font-mono rounded-xl border border-black/10 bg-white text-[#101828] focus:outline-none focus:ring-1 focus:ring-[#D92D50]"
+                />
+              </div>
+            </div>
+          </div>
+
           {/* Action Row */}
           <div className="pt-2 flex items-center justify-between border-t border-black/5">
             <span className="text-[11px] text-[#73737A]">
-              Settings are saved locally and apply across all Custom mode projects.
+              Settings are saved locally and apply across Website Studio views.
             </span>
             <button
               type="submit"

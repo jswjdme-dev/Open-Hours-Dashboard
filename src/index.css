@@ -96,11 +96,337 @@
   animation: confetti-fall 1.8s ease-out forwards;
 }
 
+@keyframes studio-shimmer-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.studio-shimmer {
+  background-size: 200% 100%;
+  animation: studio-shimmer-sweep 1.6s ease-in-out infinite;
+}
+
+/* Referral savings CTA rotating conic-gradient ring + pulsing halo */
+@property --oh-angle {
+  syntax: '<angle>';
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes oh-glow-spin {
+  from {
+    --oh-angle: 0deg;
+  }
+  to {
+    --oh-angle: 360deg;
+  }
+}
+
+@keyframes oh-halo-pulse {
+  0%,
+  100% {
+    opacity: var(--oh-glow-halo-min-opacity);
+    transform: scale(0.985);
+  }
+  50% {
+    opacity: var(--oh-glow-halo-max-opacity);
+    transform: scale(1.025);
+  }
+}
+
+.oh-referral-glow-wrap {
+  position: relative;
+  isolation: isolate;
+}
+
+.oh-referral-glow-halo {
+  position: absolute;
+  inset: var(--oh-glow-halo-inset);
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+  z-index: 0;
+  filter: blur(var(--oh-glow-halo-blur));
+  background:
+    radial-gradient(
+      circle at 25% 50%,
+      color-mix(in srgb, var(--accent) 55%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      circle at 75% 50%,
+      color-mix(in srgb, var(--accent) 45%, var(--crimson)),
+      transparent 72%
+    );
+  animation: oh-halo-pulse var(--oh-glow-halo-duration) ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
+.oh-referral-glow-ring {
+  position: absolute;
+  inset: var(--oh-glow-ring-inset);
+  padding: var(--oh-glow-ring-width);
+  border-radius: var(--radius-pill);
+  pointer-events: none;
+  z-index: 2;
+  background: conic-gradient(
+    from var(--oh-angle),
+    var(--accent) 0deg,
+    color-mix(in srgb, var(--accent) 55%, var(--text-inverse)) 72deg,
+    color-mix(in srgb, var(--accent) 22%, transparent) 144deg,
+    color-mix(in srgb, var(--accent) 60%, var(--crimson)) 228deg,
+    color-mix(in srgb, var(--accent) 18%, transparent) 300deg,
+    var(--accent) 360deg
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: oh-glow-spin var(--oh-glow-spin-duration) linear infinite;
+}
+
+.oh-referral-glow-wrap[data-glow-paused='true'] .oh-referral-glow-ring,
+.oh-referral-glow-wrap[data-glow-paused='true'] .oh-referral-glow-halo {
+  animation-play-state: paused;
+}
+
+.oh-referral-btn {
+  position: relative;
+  z-index: 1;
+  background-color: var(--oh-referral-btn-bg);
+  color: var(--oh-referral-btn-text);
+  border: 1px solid var(--oh-referral-btn-border);
+}
+
+.oh-referral-btn:hover {
+  background-color: var(--oh-referral-btn-hover-bg);
+}
+
+.oh-referral-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+/* Explainer Modal & Board responsive surfaces & clamp typography */
+.oh-explainer-dialog {
+  width: min(var(--oh-explainer-modal-max-w), var(--oh-explainer-modal-vw));
+  max-height: var(--oh-explainer-modal-max-h);
+  background-color: var(--color-card-bg);
+  color: var(--text-primary);
+  border-color: var(--color-card-border);
+}
+
+.dark .oh-explainer-dialog,
+[data-theme='dark'] .oh-explainer-dialog {
+  background-color: var(--navy-sidebar);
+  color: var(--text-inverse);
+  border-color: var(--navy-divider);
+}
+
+.oh-explainer-board {
+  background-color: var(--oh-explainer-board-bg);
+  border-color: var(--oh-explainer-board-border);
+  color: var(--oh-explainer-text-primary);
+}
+
+.oh-explainer-card {
+  background-color: var(--oh-explainer-card-bg);
+  border-color: var(--oh-explainer-card-border);
+}
+
+.oh-explainer-label {
+  font-size: clamp(0.6875rem, 0.66rem + 0.14vw, 0.75rem);
+}
+
+.oh-explainer-replay {
+  font-size: clamp(0.71875rem, 0.69rem + 0.14vw, 0.8125rem);
+}
+
+.oh-explainer-replay:hover {
+  background-color: var(--oh-explainer-hover-bg);
+}
+
+.oh-explainer-step-title {
+  font-size: clamp(0.8125rem, 0.76rem + 0.14vw, 0.875rem);
+  overflow-wrap: break-word;
+}
+
+.oh-explainer-step-caption {
+  font-size: clamp(0.75rem, 0.72rem + 0.15vw, 0.84375rem);
+  overflow-wrap: break-word;
+}
+
+.oh-explainer-desc-heading {
+  font-size: clamp(0.75rem, 0.72rem + 0.16vw, 0.875rem);
+  overflow-wrap: break-word;
+}
+
+.oh-explainer-desc-bullets {
+  font-size: clamp(0.75rem, 0.72rem + 0.16vw, 0.875rem);
+  overflow-wrap: break-word;
+}
+
+.oh-explainer-desc-footnote {
+  font-size: clamp(0.6875rem, 0.66rem + 0.12vw, 0.78125rem);
+  overflow-wrap: break-word;
+}
+
+/* Client Portal 5-Step Welcome Flow */
+@keyframes oh-welcome-glow-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 0.8;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes oh-welcome-marquee-scroll {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.oh-welcome-logo-glow {
+  background: radial-gradient(circle, var(--oh-welcome-glow-color) 0%, transparent 70%);
+  animation: oh-welcome-glow-breathe 4s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.oh-welcome-badge-glow {
+  background: radial-gradient(circle, var(--oh-welcome-badge-glow-color) 0%, transparent 72%);
+  pointer-events: none;
+}
+
+.oh-welcome-marquee-mask {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 5%, #000 95%, transparent 100%);
+}
+
+.oh-welcome-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: oh-welcome-marquee-scroll var(--oh-welcome-marquee-duration) linear infinite;
+  will-change: transform;
+}
+
+.oh-welcome-dotted-link {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .confetti-particle {
     display: none !important;
     animation: none !important;
   }
+  .studio-shimmer {
+    animation: none !important;
+  }
+  .oh-referral-glow-ring {
+    animation: none !important;
+    --oh-angle: 45deg;
+  }
+  .oh-referral-glow-halo {
+    animation: none !important;
+    opacity: var(--oh-glow-halo-static-opacity);
+  }
+  .oh-welcome-logo-glow {
+    animation: none !important;
+    opacity: 0.65;
+    transform: none !important;
+  }
+  .oh-welcome-marquee-track {
+    animation: none !important;
+    transform: none !important;
+  }
+  .oh-portal-hero-aurora {
+    animation: none !important;
+    transform: none !important;
+  }
+  .oh-portal-skeleton-shimmer {
+    animation: none !important;
+  }
+}
+
+/* Client Portal Phase 1 Shell & Home Utilities */
+.oh-portal-canvas {
+  --oh-portal-bg-gradient:
+    radial-gradient(ellipse 75% 42% at 50% -8%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 65%),
+    linear-gradient(180deg, #F8FAFC 0%, var(--canvas-bg) 100%);
+  --oh-portal-rail-active-bg: color-mix(in srgb, var(--accent) 10%, transparent);
+  --oh-portal-rail-active-text: var(--accent);
+  --oh-portal-hero-glow-a: color-mix(in srgb, var(--accent) 12%, transparent);
+  --oh-portal-avatar-bg: color-mix(in srgb, var(--accent) 12%, #FFFFFF);
+  --oh-portal-avatar-text: var(--accent);
+  background: var(--oh-portal-bg-gradient);
+}
+
+.oh-portal-card {
+  background-color: var(--oh-portal-card-bg);
+  border: 1px solid var(--oh-portal-card-border);
+  border-radius: var(--oh-portal-card-radius);
+  box-shadow: var(--oh-portal-card-shadow);
+  transition: box-shadow 180ms cubic-bezier(0.16, 1, 0.3, 1), border-color 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.oh-portal-card:hover {
+  box-shadow: var(--oh-portal-card-shadow-hover);
+}
+
+@keyframes oh-portal-aurora-drift {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(12px, -6px, 0) scale(1.04);
+    opacity: 1;
+  }
+}
+
+.oh-portal-hero-aurora {
+  background:
+    radial-gradient(circle at 18% 28%, var(--oh-portal-hero-glow-a) 0%, transparent 56%),
+    radial-gradient(circle at 82% 20%, var(--oh-portal-hero-glow-b) 0%, transparent 52%);
+  animation: oh-portal-aurora-drift 14s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes oh-portal-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.oh-portal-skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--oh-portal-skeleton-base) 25%,
+    var(--oh-portal-skeleton-highlight) 50%,
+    var(--oh-portal-skeleton-base) 75%
+  );
+  background-size: 200% 100%;
+  animation: oh-portal-shimmer 1.6s ease-in-out infinite;
 }
 
 /* Print Stylesheet for QR Sheet */

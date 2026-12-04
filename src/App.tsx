@@ -79,6 +79,7 @@ export default function App() {
   const [previewPortalClientId, setPreviewPortalClientId] = useState<string | null>(null);
   const [previewPartnerId, setPreviewPartnerId] = useState<string | null>(null);
   const [previewMember, setPreviewMember] = useState<TeamMemberProfile | null>(null);
+  const [preselectedTemplateId, setPreselectedTemplateId] = useState<string | null>(null);
   const lastAuthUserIdRef = useRef<string | null>(null);
 
   // Effective role: when previewing a member, use the member's normalized role only.
@@ -409,6 +410,8 @@ export default function App() {
         return (
           <WebsiteProjectsPage
             currentRole={effectiveRole}
+            initialTemplateId={preselectedTemplateId}
+            onConsumeInitialTemplateId={() => setPreselectedTemplateId(null)}
             onOpenClientWorkspace={(id, name) =>
               handleNavigate(`client-${id}`, name)
             }
@@ -416,7 +419,14 @@ export default function App() {
         );
       case 'studio-templates':
       case 'website-templates':
-        return <WebsiteTemplatesPage />;
+        return (
+          <WebsiteTemplatesPage
+            onUseTemplate={(tplId) => {
+              setPreselectedTemplateId(tplId);
+              handleNavigate('studio-projects', 'Website Projects');
+            }}
+          />
+        );
 
       // BUSINESS
       case 'payments':

@@ -18,8 +18,11 @@ import {
   saveTemplateSource,
   importTemplatesFromGitHub,
   saveWebsiteProject,
+  getWebsiteProjects,
   getWebsiteProjectById,
+  softDeleteWebsiteProject,
   getWebsiteStudioSettings,
+  saveWebsiteStudioSettings,
   getLeadActivities,
   deriveWebsitePreviewStatus,
   buildReactPreviewPublicUrl,
@@ -28,12 +31,53 @@ import {
   listWebsitePreviewLinksWithMeta,
   revokeWebsitePreviewLink,
   softDeleteWebsitePreviewLink,
+  createWebsiteCampaign,
+  listWebsiteCampaigns,
+  listLeadIdsWithEarlierCampaignLinks,
+  revokeWebsiteCampaign,
+  deleteWebsiteCampaign,
+  assertNoForbiddenFieldsInGuestPortalViewModel,
+  getGitHubScanCache,
+  saveGitHubScanCache,
+  clearGitHubScanCache,
+  getGitHubRateLimitState,
+  saveGitHubRateLimitState,
+  DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS,
+  DEFAULT_THEME_COLOR_PRESETS,
 } from '../data/repo.ts';
+import { createThumbnailConcurrencyQueue } from '../components/website/thumbnailQueue.ts';
+import {
+  stripTemplatePrefix,
+  formatCardTemplateMeta,
+  formatTemplateCardSpecLine,
+  getDaysLeftChip,
+  getProjectCardDisplayInfo,
+  computeProjectPreviewStats,
+  buildCampaignThumbnailConfig,
+  resolveTemplateSyncBadge,
+} from '../components/website/studioCardHelpers.ts';
+import {
+  CAMPAIGN_MAX_LEADS,
+  computePreviewSlugLocal,
+  buildCampaignLeadSnapshot,
+  buildCampaignLeadConfig,
+  buildCampaignPayloadItems,
+  deriveWebsiteCampaignStatus,
+  exportCampaignRowsToCsv,
+} from './websiteCampaign.ts';
 import { validateAllowedUrl, assertAllowedHost } from './allowedHosts.ts';
 import {
   parseGitHubRepoInput,
   parseTemplateCommentMeta,
   parseSidecarJson,
+  scanGitHubTemplateSource,
+  GITHUB_SCAN_CACHE_TTL_MS,
+  buildGitHubScanCacheKey,
+  extractGitHubRateLimitFromResponse,
+  formatGitHubResetTime,
+  buildPlainRateLimitMessage,
+  GitHubRateLimitError,
+  reconcileScannedItemsWithTemplates,
 } from './githubSync.ts';
 import { validateTemplateHtml, renderWebsiteTemplate } from './templateEngine.ts';
 import {
@@ -44,6 +88,7 @@ import {
   DEFAULT_ALLOWED_PREVIEW_DOMAINS,
 } from './customWebsiteValidation.ts';
 import {
+  ALLOWED_FIELD_TYPES,
   validateReactTemplateManifest,
   calculateConfigPayloadSize,
   isPayloadWithinLimit,
@@ -55,6 +100,16 @@ import {
   countOutboundConfigKeys,
   extractExplicitConfigPaths,
   buildReactOutboundConfig,
+  formatFallbackGroupLabel,
+  resolveManifestSections,
+  isValidHexColor,
+  expandHexForPicker,
+  validateImageUrlOrPath,
+  resolveImagePreviewSrc,
+  findPairedAltField,
+  isManifestFieldFilled,
+  getTextFormatSoftWarning,
+  groupValidationErrorsByField,
   HANDSHAKE_TIMEOUT_MS,
   HANDSHAKE_TIMEOUT_MESSAGE,
 } from './reactTemplateManifest.ts';
@@ -1518,6 +1573,112 @@ export function runUnitTests() {
       passed: test19Passed,
     });
 
+    // Test 20: Manifest groups validation (max 30 groups) & metadata preservation
+    const tooManyGroups = Array.from({ length: 31 }, (_, i) => ({
+      id: `grp_${i + 1}`,
+      label: `Group ${i + 1}`,
+      order: i + 1,
+    }));
+    const overGroupRes = validateReactTemplateManifest({
+      schemaVersion: 1 as const,
+      name: 'Over Groups',
+      previewUrl: 'https://preview.example.com',
+      groups: tooManyGroups,
+      fields: [{ key: 'details.name', label: 'Business Name', type: 'text' as const }],
+    });
+
+    const groupedManifestValidation = validateReactTemplateManifest({
+      schemaVersion: 1 as const,
+      name: 'Grouped Template',
+      previewUrl: 'https://preview.example.com',
+      groups: [
+        { id: 'footer', label: 'Footer & Contact', description: 'Bottom links & phone', order: 3 },
+        { id: 'hero', label: 'Hero Banner', description: 'Top fold copy & photo', order: 1 },
+        { id: 'theme', label: 'Theme', description: 'Brand accent colour', order: 0 },
+      ],
+      fields: [
+        { key: 'theme.colors.primary', label: 'Primary Accent', type: 'color', group: 'theme', help: 'Main brand hue', defaultValue: '#D92D50' },
+        { key: 'details.hero.title', label: 'Headline', type: 'text', group: 'hero', help: 'Shown at top' },
+        { key: 'details.hero.photo', label: 'Hero Photo', type: 'image', group: 'hero' },
+        { key: 'details.hero.photoAlt', label: 'Hero Photo Alt Text', type: 'text', group: 'hero' },
+        { key: 'details.footer.phone', label: 'Phone Number', type: 'text', group: 'footer' },
+      ],
+      lists: [
+        {
+          key: 'services',
+          label: 'Services List',
+          group: 'footer',
+          help: 'Shown above footer',
+          itemLabelField: 'title',
+          itemFields: [{ key: 'title', label: 'Service Title', type: 'text' }],
+        },
+      ],
+    });
+    const resolvedSec = resolveManifestSections(groupedManifestValidation.manifest, { excludeColorFields: true });
+    const test20Passed =
+      !overGroupRes.valid &&
+      overGroupRes.errors.some((e) => e.includes('30 groups')) &&
+      groupedManifestValidation.valid &&
+      groupedManifestValidation.manifest?.groups?.length === 3 &&
+      groupedManifestValidation.manifest?.fields[0]?.help === 'Main brand hue' &&
+      groupedManifestValidation.manifest?.lists?.[0]?.itemLabelField === 'title' &&
+      resolvedSec.length === 2 &&
+      resolvedSec[0].id === 'hero' &&
+      resolvedSec[0].label === 'Hero Banner' &&
+      resolvedSec[1].id === 'footer' &&
+      resolvedSec[1].lists.length === 1;
+    results.push({
+      test: 'React Template Test 20: Manifest groups validation (max 30), metadata preservation, section ordering, and color exclusion',
+      passed: test20Passed,
+    });
+
+    // Test 21: Fallback group label formatting for legacy manifests without groups
+    const legacyManifest: ReactTemplateManifest = {
+      schemaVersion: 1,
+      name: 'Legacy Manifest',
+      previewUrl: 'https://preview.example.com',
+      fields: [
+        { key: 'details.heroBanner.title', label: 'Headline', type: 'text' },
+        { key: 'contactDetails.phone', label: 'Phone', type: 'text' },
+      ],
+    };
+    const legacySections = resolveManifestSections(legacyManifest, { excludeColorFields: true });
+    const test21Passed =
+      formatFallbackGroupLabel('details.heroBanner') === 'Details Hero Banner' &&
+      formatFallbackGroupLabel('contact_info') === 'Contact Info' &&
+      legacySections.length === 2 &&
+      legacySections[0].label === 'Details Hero Banner' &&
+      legacySections[1].label === 'Contact Details';
+    results.push({
+      test: 'React Template Test 21: Legacy manifests without groups derive human-readable section labels',
+      passed: test21Passed,
+    });
+
+    // Test 22: Hex validation, URL/path-only image validation, preview resolution, paired alt-text, filled helper
+    const imgFields = groupedManifestValidation.manifest!.fields;
+    const heroImg = imgFields.find((f) => f.key === 'details.hero.photo')!;
+    const pairedAlt = findPairedAltField(heroImg, imgFields);
+    const test22Passed =
+      isValidHexColor('#abc') &&
+      isValidHexColor('#D92D50') &&
+      !isValidHexColor('D92D50') &&
+      !isValidHexColor('#12345') &&
+      expandHexForPicker('#abc') === '#aabbcc' &&
+      validateImageUrlOrPath('https://cdn.example.com/a.jpg') === null &&
+      validateImageUrlOrPath('/images/hero.jpg') === null &&
+      validateImageUrlOrPath('http://insecure.example.com/a.jpg') !== null &&
+      validateImageUrlOrPath('data:image/png;base64,abc') !== null &&
+      validateImageUrlOrPath('//protocol-relative.com/a.jpg') !== null &&
+      resolveImagePreviewSrc('/images/hero.jpg', 'https://template.example.com/preview') ===
+        'https://template.example.com/images/hero.jpg' &&
+      pairedAlt?.key === 'details.hero.photoAlt' &&
+      isManifestFieldFilled(heroImg, '/images/hero.jpg') &&
+      !isManifestFieldFilled(heroImg, '   ');
+    results.push({
+      test: 'React Template Test 22: Colour hex, URL/path-only image validator, origin preview resolver, and alt-text pairing',
+      passed: test22Passed,
+    });
+
   } catch (err: any) {
     results.push({ test: 'React Template Suite', passed: false, message: err.message });
   }
@@ -1769,6 +1930,87 @@ export async function runReactConfigPersistenceTests(): Promise<
       passed: checkEHandshake,
     });
 
+    // Theme Colour Presets persistence + Template groups persistence on re-scan
+    const originalSettings = await getWebsiteStudioSettings();
+    const savedSettings = await saveWebsiteStudioSettings(
+      { themeColorPresets: ['#112233', '#abc', 'invalid-hex', '#AABBCC'] },
+      'Test Runner'
+    );
+    const reloadedSettings = await getWebsiteStudioSettings();
+    const presetsPersisted =
+      Array.isArray(savedSettings.themeColorPresets) &&
+      reloadedSettings.themeColorPresets?.length === 3 &&
+      reloadedSettings.themeColorPresets[0] === '#112233' &&
+      reloadedSettings.themeColorPresets[1] === '#ABC';
+    // Restore settings so defaults remain clean
+    await saveWebsiteStudioSettings(
+      { themeColorPresets: originalSettings.themeColorPresets },
+      'Test Runner'
+    );
+
+    const groupsSrc = await saveTemplateSource(
+      { owner: 'test-org', repo: 'grouped-react-site', branch: 'main', folder: '' },
+      'Test Runner'
+    );
+    const initialGroupsManifest: ReactTemplateManifest = {
+      schemaVersion: 1,
+      name: 'Grouped Persistence Template',
+      previewUrl: 'https://grouped-demo.example.com',
+      groups: [{ id: 'hero', label: 'Hero Section', order: 1 }],
+      fields: [{ key: 'details.hero.title', label: 'Headline', type: 'text', group: 'hero' }],
+    };
+    const firstImport = await importTemplatesFromGitHub(
+      groupsSrc.id,
+      [
+        {
+          path: 'oh-template.json',
+          name: initialGroupsManifest.name,
+          description: 'Grouped v1',
+          html: '',
+          blobSha: 'blob_grp_1',
+          commitSha: 'commit_grp_1',
+          templateType: 'react',
+          manifest: initialGroupsManifest,
+          previewUrl: initialGroupsManifest.previewUrl,
+        },
+      ],
+      'Test Runner'
+    );
+    const updatedGroupsManifest: ReactTemplateManifest = {
+      ...initialGroupsManifest,
+      groups: [
+        { id: 'hero', label: 'Hero Section', order: 1 },
+        { id: 'contact', label: 'Contact Details', order: 2 },
+      ],
+    };
+    const rescanImport = await importTemplatesFromGitHub(
+      groupsSrc.id,
+      [
+        {
+          path: 'oh-template.json',
+          name: updatedGroupsManifest.name,
+          description: 'Grouped v2',
+          html: '',
+          blobSha: 'blob_grp_1',
+          commitSha: 'commit_grp_2',
+          templateType: 'react',
+          manifest: updatedGroupsManifest,
+          previewUrl: updatedGroupsManifest.previewUrl,
+        },
+      ],
+      'Test Runner'
+    );
+    const checkGroupsRescan =
+      firstImport.templates[0]?.groups?.length === 1 &&
+      rescanImport.updated === 1 &&
+      rescanImport.templates[0]?.groups?.length === 2 &&
+      rescanImport.templates[0]?.groups?.[1]?.label === 'Contact Details';
+
+    results.push({
+      test: 'Website Studio Settings & Re-scan: themeColorPresets persist cleanly and template re-scan updates groups',
+      passed: presetsPersisted && checkGroupsRescan,
+    });
+
     // Hosted Supabase preview link tests
     const futureIso = new Date(Date.now() + 86400000 * 10).toISOString();
     const pastIso = new Date(Date.now() - 86400000).toISOString();
@@ -1781,48 +2023,72 @@ export async function runReactConfigPersistenceTests(): Promise<
       passed: statusChecks,
     });
 
-    const builtUrl = buildReactPreviewPublicUrl('https://template-demo.vercel.app/preview?foo=bar', 'tok_abc_123');
+    const builtSlugUrl = buildReactPreviewPublicUrl('https://template-demo.vercel.app/preview?foo=bar', 'tok_abc_123', 'testslugplumbing');
+    const builtDupSlugUrl = buildReactPreviewPublicUrl('https://template-demo.vercel.app/preview', 'tok_abc_123', 'rfmplumbing-2');
+    const builtFallbackUrl = buildReactPreviewPublicUrl('https://template-demo.vercel.app/preview?foo=bar', 'tok_abc_123', null);
     let rejectedHttpUrl = false;
     try {
-      buildReactPreviewPublicUrl('http://insecure.example.com/preview', 'tok_abc_123');
+      buildReactPreviewPublicUrl('http://insecure.example.com/preview', 'tok_abc_123', 'testslugplumbing');
     } catch {
       rejectedHttpUrl = true;
     }
     results.push({
-      test: 'Hosted Preview (2): buildReactPreviewPublicUrl builds <origin>/?p=<token> cleanly without debug param and enforces HTTPS',
-      passed: builtUrl === 'https://template-demo.vercel.app/?p=tok_abc_123' && rejectedHttpUrl,
+      test: 'Hosted Preview (2): buildReactPreviewPublicUrl builds <origin>/<slug>, falls back to /?p=<token> for legacy rows, and enforces HTTPS',
+      passed:
+        builtSlugUrl === 'https://template-demo.vercel.app/testslugplumbing' &&
+        builtDupSlugUrl === 'https://template-demo.vercel.app/rfmplumbing-2' &&
+        builtFallbackUrl === 'https://template-demo.vercel.app/?p=tok_abc_123' &&
+        rejectedHttpUrl,
     });
 
     const portalLeakCheck = assertNoForbiddenFieldsInPortalViewModel({
       client: { id: 'c1', businessName: 'Clinic' },
       websitePreviews: [{ id: 'p1', viewCount: 4 }],
     });
-    const portalTokenLeakCheck = assertNoForbiddenFieldsInPortalViewModel({
+    const portalTokenAndSlugCheck = assertNoForbiddenFieldsInPortalViewModel({
       client: { id: 'c1', businessName: 'Clinic' },
       token: 'hosted_tok_secret',
+      slug: 'harbourdental',
     });
     const partnerLeakCheck = assertNoForbiddenFieldsInPartnerPortalViewModel({
       partner: { id: 'pt1', name: 'Partner' },
       view_count: 12,
       token: 'hosted_tok_secret',
       tokenHash: 'abc',
+      slug: 'harbourdental',
     });
     const publicLeakCheck = assertNoForbiddenFieldsInPublicPreview({
       title: 'Demo',
       website_previews: [],
       token: 'hosted_tok_secret',
+      slug: 'harbourdental',
     });
     results.push({
-      test: 'Hosted Preview (3): Forbidden-fields assertions block token, websitePreviews, viewCount, view_count, and tokenHash in client/partner/public view models',
-      passed: !portalLeakCheck.clean && !portalTokenLeakCheck.clean && !partnerLeakCheck.clean && !publicLeakCheck.clean,
+      test: 'Hosted Preview (3): Forbidden-fields assertions block token, slug, websitePreviews, viewCount, view_count, and tokenHash in client/partner/public view models',
+      passed:
+        !portalLeakCheck.clean &&
+        !portalTokenAndSlugCheck.clean &&
+        portalTokenAndSlugCheck.forbiddenFound.includes('slug') &&
+        !partnerLeakCheck.clean &&
+        partnerLeakCheck.forbiddenFound.includes('slug') &&
+        !publicLeakCheck.clean &&
+        publicLeakCheck.forbiddenFound.includes('slug'),
     });
 
-    // Mock Supabase client simulating RPC, SELECT (with token, without created_at, and optional token-column error fallback), revoke, soft-delete, and RLS errors
+    // Mock Supabase client simulating RPC (with slug + -2 duplicate derivation), SELECT (slug + token, legacy slug=null fallback, missing created_at, optional token fallback), revoke, soft-delete, and RLS errors
     const rowsDb: any[] = [];
     const rpcCalls: any[] = [];
     let forcePermissionDenied = false;
     let forceMissingTokenColumn = false;
     let sessionPresent = true;
+
+    const deriveTestSlug = (label: string, explicitSlug?: string | null) => {
+      const base = (explicitSlug || label.toLowerCase().replace(/[^a-z0-9]+/g, '') || 'preview').trim();
+      if (!rowsDb.some((r) => r.slug === base)) return base;
+      let idx = 2;
+      while (rowsDb.some((r) => r.slug === `${base}-${idx}`)) idx += 1;
+      return `${base}-${idx}`;
+    };
 
     const makeQueryBuilder = () => {
       const state: {
@@ -1861,6 +2127,7 @@ export async function runReactConfigPersistenceTests(): Promise<
           return { data: null, error: { code: '42703', message: 'column website_previews.token does not exist' } };
         }
         const includeToken = selectedCols.includes('token');
+        const includeSlug = selectedCols.includes('slug');
         const matched = applyFilters(rowsDb).map((r) => ({
           id: r.id,
           label: r.label,
@@ -1870,6 +2137,7 @@ export async function runReactConfigPersistenceTests(): Promise<
           view_count: r.view_count,
           last_viewed_at: r.last_viewed_at,
           deleted_at: r.deleted_at,
+          ...(includeSlug ? { slug: r.slug } : {}),
           ...(includeToken ? { token: r.token } : {}),
         }));
         return { data: state.wantSingle ? matched[0] || null : matched, error: null };
@@ -1928,7 +2196,8 @@ export async function runReactConfigPersistenceTests(): Promise<
         rpcCalls.push({ fnName, args });
         const exp = new Date(Date.now() + Number(args.p_days) * 86400000).toISOString();
         const id = `prev_${rowsDb.length + 1}`;
-        const tok = 'secret_once_tok_999';
+        const tok = `secret_once_tok_${rowsDb.length + 1}`;
+        const slug = deriveTestSlug(args.p_label, args.p_slug);
         rowsDb.push({
           id,
           label: args.p_label,
@@ -1938,9 +2207,10 @@ export async function runReactConfigPersistenceTests(): Promise<
           view_count: 3,
           last_viewed_at: '2026-11-15T09:30:00.000Z',
           deleted_at: null,
+          slug,
           token: tok,
         });
-        return { data: { id, token: tok, expires_at: exp }, error: null };
+        return { data: { id, token: tok, slug, expires_at: exp }, error: null };
       },
       from: (table: string) => {
         if (table !== 'website_previews') throw new Error(`Unexpected table ${table}`);
@@ -1948,38 +2218,39 @@ export async function runReactConfigPersistenceTests(): Promise<
       },
     };
 
-    const studioSettings = await getWebsiteStudioSettings();
-    const createdPreview = await createWebsitePreviewLink(
+    // Seed a legacy row (slug = null) to test /?p=<token> fallback and token-column warning
+    rowsDb.push({
+      id: 'prev_legacy',
+      label: 'Legacy Plumbing Row',
+      template_key: reactTpl.id,
+      expires_at: futureIso,
+      revoked_at: null,
+      view_count: 2,
+      last_viewed_at: '2026-11-14T10:00:00.000Z',
+      deleted_at: null,
+      slug: null,
+      token: 'legacy_tok_only_777',
+    });
+
+    const legacyListed = await listWebsitePreviewLinks(
       {
-        config: outboundAfterReopen,
-        label: 'Harbour View Dental',
         templateKey: reactTpl.id,
+        labels: ['Legacy Plumbing Row'],
         templatePreviewUrl: 'https://react-demo.example.com/preview',
-        projectId: saved.id,
       },
-      'Test Admin',
       mockSupabase
     );
+    const legacyFallbackWorked =
+      legacyListed.length === 1 &&
+      legacyListed[0].slug === null &&
+      legacyListed[0].previewUrl === 'https://react-demo.example.com/?p=legacy_tok_only_777';
 
-    const listedWithToken = await listWebsitePreviewLinks(
-      {
-        templateKey: reactTpl.id,
-        labels: ['Harbour View Dental'],
-        templatePreviewUrl: 'https://react-demo.example.com/preview',
-      },
-      mockSupabase
-    );
-    const hasMemoryPreviewUrlOnList =
-      listedWithToken.length === 1 &&
-      listedWithToken[0].token === 'secret_once_tok_999' &&
-      listedWithToken[0].previewUrl === 'https://react-demo.example.com/?p=secret_once_tok_999';
-
-    // Simulate missing token column fallback
+    // Simulate missing token column fallback on legacy row (no slug and no token -> no previewUrl + warning)
     forceMissingTokenColumn = true;
     const fallbackResult = await listWebsitePreviewLinksWithMeta(
       {
         templateKey: reactTpl.id,
-        labels: ['Harbour View Dental'],
+        labels: ['Legacy Plumbing Row'],
         templatePreviewUrl: 'https://react-demo.example.com/preview',
       },
       mockSupabase
@@ -1991,10 +2262,59 @@ export async function runReactConfigPersistenceTests(): Promise<
       Boolean(fallbackResult.tokenSelectFallbackWarning);
     forceMissingTokenColumn = false;
 
-    const revokedRow = await revokeWebsitePreviewLink(createdPreview.link.id, saved.id, 'Test Admin', mockSupabase);
-    await softDeleteWebsitePreviewLink(createdPreview.link.id, saved.id, 'Test Admin', mockSupabase);
+    const studioSettings = await getWebsiteStudioSettings();
+    const createdFirst = await createWebsitePreviewLink(
+      {
+        config: outboundAfterReopen,
+        label: 'Test Slug Plumbing',
+        templateKey: reactTpl.id,
+        templatePreviewUrl: 'https://react-demo.example.com/preview',
+        projectId: saved.id,
+      },
+      'Test Admin',
+      mockSupabase
+    );
+    const createdSecond = await createWebsitePreviewLink(
+      {
+        config: outboundAfterReopen,
+        label: 'Test Slug Plumbing',
+        templateKey: reactTpl.id,
+        templatePreviewUrl: 'https://react-demo.example.com/preview',
+        projectId: saved.id,
+      },
+      'Test Admin',
+      mockSupabase
+    );
+    const createdCustom = await createWebsitePreviewLink(
+      {
+        config: outboundAfterReopen,
+        label: 'Custom Plumbing Co',
+        templateKey: reactTpl.id,
+        templatePreviewUrl: 'https://react-demo.example.com/preview',
+        projectId: saved.id,
+        slug: 'custom-plumbing',
+      },
+      'Test Admin',
+      mockSupabase
+    );
+
+    const listedSlugRows = await listWebsitePreviewLinks(
+      {
+        templateKey: reactTpl.id,
+        labels: ['Test Slug Plumbing'],
+        templatePreviewUrl: 'https://react-demo.example.com/preview',
+      },
+      mockSupabase
+    );
+    const hasBothSlugUrlsOnList =
+      listedSlugRows.length === 2 &&
+      listedSlugRows.some((r) => r.slug === 'testslugplumbing' && r.previewUrl === 'https://react-demo.example.com/testslugplumbing') &&
+      listedSlugRows.some((r) => r.slug === 'testslugplumbing-2' && r.previewUrl === 'https://react-demo.example.com/testslugplumbing-2');
+
+    const revokedRow = await revokeWebsitePreviewLink(createdFirst.link.id, saved.id, 'Test Admin', mockSupabase);
+    await softDeleteWebsitePreviewLink(createdFirst.link.id, saved.id, 'Test Admin', mockSupabase);
     const listedAfterSoftDelete = await listWebsitePreviewLinks(
-      { templateKey: reactTpl.id, labels: ['Harbour View Dental'] },
+      { templateKey: reactTpl.id, labels: ['Test Slug Plumbing'] },
       mockSupabase
     );
 
@@ -2003,7 +2323,7 @@ export async function runReactConfigPersistenceTests(): Promise<
       activities.some((a) => a.text.includes('Hosted preview link created')) &&
       activities.some((a) => a.text.includes('Hosted preview link revoked')) &&
       activities.some((a) => a.text.includes('Hosted preview link soft-deleted')) &&
-      activities.every((a) => !a.text.includes('secret_once_tok_999'));
+      activities.every((a) => !a.text.includes('secret_once_tok_'));
 
     let unauthRejected = false;
     sessionPresent = false;
@@ -2020,7 +2340,7 @@ export async function runReactConfigPersistenceTests(): Promise<
       await createWebsitePreviewLink(
         {
           config: outboundAfterReopen,
-          label: 'Harbour View Dental',
+          label: 'Test Slug Plumbing',
           templateKey: reactTpl.id,
           templatePreviewUrl: 'https://react-demo.example.com/preview',
           days: 14,
@@ -2034,30 +2354,1160 @@ export async function runReactConfigPersistenceTests(): Promise<
     forcePermissionDenied = false;
 
     const checkRepoFlow =
-      rpcCalls.length === 1 &&
+      rpcCalls.length === 3 &&
       rpcCalls[0].fnName === 'create_website_preview' &&
+      !('p_slug' in rpcCalls[0].args) &&
+      !('p_slug' in rpcCalls[1].args) &&
+      rpcCalls[2].args.p_slug === 'custom-plumbing' &&
       rpcCalls[0].args.p_days === studioSettings.demoLifetimeDays &&
       rpcCalls[0].args.p_template_key === reactTpl.id &&
-      createdPreview.previewUrl === 'https://react-demo.example.com/?p=secret_once_tok_999' &&
-      hasMemoryPreviewUrlOnList &&
-      listedWithToken[0].viewCount === 3 &&
+      createdFirst.slug === 'testslugplumbing' &&
+      createdFirst.previewUrl === 'https://react-demo.example.com/testslugplumbing' &&
+      createdSecond.slug === 'testslugplumbing-2' &&
+      createdSecond.previewUrl === 'https://react-demo.example.com/testslugplumbing-2' &&
+      createdCustom.previewUrl === 'https://react-demo.example.com/custom-plumbing' &&
+      legacyFallbackWorked &&
+      hasBothSlugUrlsOnList &&
       fallbackWorked &&
       revokedRow.status === 'Revoked' &&
-      listedAfterSoftDelete.length === 0 &&
+      listedAfterSoftDelete.length === 1 &&
+      listedAfterSoftDelete[0].slug === 'testslugplumbing-2' &&
       hasAllAudits &&
       unauthRejected &&
       rlsRejected;
 
     results.push({
-      test: 'Hosted Preview (4): SELECT token builds in-memory URL on reload, column fallback returns warning, revoke/soft-delete audit cleanly, and zero token leaks',
+      test: 'Hosted Preview (4): creates <origin>/<slug> without p_slug unless custom, handles -2 duplicates and legacy /?p=token fallback, revoke/soft-delete audit cleanly, and zero token leaks',
       passed: checkRepoFlow,
     });
+
+    // Soft-delete website project test (BUG 3 repo layer)
+    const deletedProject = await softDeleteWebsiteProject(saved.id, 'Test Admin');
+    const projectsAfterDelete = await getWebsiteProjects();
+    const projectByIdAfterDelete = await getWebsiteProjectById(saved.id);
+    const studioActivities = await getLeadActivities(saved.clientId || 'website-studio');
+    const softDeleteAuditRecorded = studioActivities.some(
+      (a) => a.text.includes('soft-deleted') && a.text.includes(saved.title) && a.text.includes('deletedAt:')
+    );
+
+    const checkSoftDeleteProject =
+      Boolean(deletedProject.deletedAt) &&
+      !projectsAfterDelete.some((p) => p.id === saved.id) &&
+      projectByIdAfterDelete === null &&
+      softDeleteAuditRecorded;
+
+    results.push({
+      test: 'Website Project Soft-Delete: sets deletedAt, removes from getWebsiteProjects & getWebsiteProjectById, and logs audit entry',
+      passed: checkSoftDeleteProject,
+    });
+
+    // Website Campaign Tests (1..5)
+    const campaignResults = await runWebsiteCampaignTests();
+    results.push(...campaignResults);
   } catch (err: any) {
     results.push({ test: 'React Config Persistence & Handshake Suite', passed: false, message: err.message });
   }
 
   return results;
 }
+
+export async function runWebsiteCampaignTests(): Promise<
+  Array<{ test: string; passed: boolean; message?: string }>
+> {
+  const results: Array<{ test: string; passed: boolean; message?: string }> = [];
+  try {
+    // 1. Slug preview, snapshot strictly non-PII, and per-lead config interpolation
+    const slugTest =
+      computePreviewSlugLocal('Harbour View Dental & Aesthetics!') === 'harbourviewdentalaesthetics' &&
+      computePreviewSlugLocal('   ') === 'preview';
+
+    const sampleLeadA: any = {
+      id: 'lead_camp_1',
+      businessName: 'Oakwood Dental',
+      specialty: 'Dental',
+      niche: 'Cosmetic Dentistry',
+      country: 'Ireland',
+      city: 'Galway',
+      ownerName: 'Dr. Aoife Byrne',
+      notes: 'Private internal note: call on Tuesday',
+      stage: 'New Lead',
+      channels: [
+        { id: 'ch1', type: 'Email', value: 'aoife@oakwooddental.ie', status: 'Not contacted' },
+        { id: 'ch2', type: 'Phone', value: '+353 91 555 010', status: 'Not contacted' },
+      ],
+    };
+    const sampleLeadB: any = {
+      id: 'lead_camp_2',
+      businessName: 'Oakwood Dental',
+      specialty: 'Dental',
+      country: 'Ireland',
+      city: 'Cork',
+      ownerName: 'Dr. Sean Kelly',
+      notes: 'Secret internal price note',
+      stage: 'Contacted',
+      channels: [], // missing email locally
+    };
+    const missingNameLead: any = {
+      id: 'lead_no_name',
+      businessName: '   ',
+      specialty: 'Physio',
+      city: 'Dublin',
+      channels: [],
+    };
+
+    const snap = buildCampaignLeadSnapshot(sampleLeadA);
+    const snapJson = JSON.stringify(snap);
+    const snapValid =
+      Object.keys(snap).sort().join(',') === 'business_name,city,lead_id,niche' &&
+      snap.lead_id === 'lead_camp_1' &&
+      snap.business_name === 'Oakwood Dental' &&
+      snap.city === 'Galway' &&
+      snap.niche === 'Cosmetic Dentistry' &&
+      !snapJson.includes('aoife@oakwooddental.ie') &&
+      !snapJson.includes('+353 91 555 010') &&
+      !snapJson.includes('Dr. Aoife Byrne') &&
+      !snapJson.includes('Private internal note');
+
+    const campManifest: ReactTemplateManifest = {
+      schemaVersion: 1,
+      name: 'Campaign Dental Template',
+      previewUrl: 'https://camp-template.example.com/preview',
+      fields: [
+        { key: 'details.businessName', label: 'Business Name', type: 'text', defaultValue: 'Clinic' },
+        { key: 'details.logoText', label: 'Logo Text', type: 'text', defaultValue: 'Clinic' },
+        { key: 'details.hero.headline', label: 'Headline', type: 'text', defaultValue: 'Default Hero' },
+        { key: 'details.hero.subheadline', label: 'Subheadline', type: 'text', defaultValue: '' },
+        { key: 'details.locationLabel', label: 'Location Label', type: 'text', defaultValue: '' },
+      ],
+    };
+
+    const sharedCfg = {
+      details: {
+        hero: {
+          headline: 'Welcome to {{businessName}} in {{city}}',
+          subheadline: '   ', // empty -> must be omitted
+        },
+      },
+    };
+    const sharedTouched = new Set(['details.hero.headline', 'details.hero.subheadline']);
+    const builtCfg = buildCampaignLeadConfig(
+      campManifest,
+      sharedCfg,
+      sharedTouched,
+      sampleLeadA,
+      'details.locationLabel'
+    );
+    const builtCfgJson = JSON.stringify(builtCfg);
+
+    let rejectedMissingName = false;
+    try {
+      buildCampaignPayloadItems({
+        leads: [missingNameLead],
+        manifest: campManifest,
+        sharedFormConfig: sharedCfg,
+        sharedTouchedKeys: sharedTouched,
+      });
+    } catch {
+      rejectedMissingName = true;
+    }
+
+    let rejectedOver200 = false;
+    try {
+      const tooMany = Array.from({ length: CAMPAIGN_MAX_LEADS + 1 }, (_, i) => ({
+        ...sampleLeadA,
+        id: `bulk_${i}`,
+      }));
+      buildCampaignPayloadItems({
+        leads: tooMany,
+        manifest: campManifest,
+        sharedFormConfig: sharedCfg,
+        sharedTouchedKeys: sharedTouched,
+      });
+    } catch {
+      rejectedOver200 = true;
+    }
+
+    results.push({
+      test: 'Website Campaign (1): non-PII snapshot, {{businessName}}/{{city}} interpolation, empty omission, and >200 / missing-name guards',
+      passed:
+        slugTest &&
+        snapValid &&
+        builtCfg.details?.businessName === 'Oakwood Dental' &&
+        builtCfg.details?.logoText === 'Oakwood Dental' &&
+        builtCfg.details?.hero?.headline === 'Welcome to Oakwood Dental in Galway' &&
+        builtCfg.details?.hero?.subheadline === undefined &&
+        builtCfg.details?.locationLabel === 'Galway' &&
+        !builtCfgJson.includes('aoife@oakwooddental.ie') &&
+        !builtCfgJson.includes('Dr. Aoife Byrne') &&
+        rejectedMissingName &&
+        rejectedOver200,
+    });
+
+    // 2. Campaign status derivation & CSV UTF-8 BOM export with local-only email lookup
+    const statusOk =
+      deriveWebsiteCampaignStatus([{ status: 'Active' }, { status: 'Active' }]) === 'Active' &&
+      deriveWebsiteCampaignStatus([{ status: 'Active' }, { status: 'Revoked' }]) === 'Partly revoked' &&
+      deriveWebsiteCampaignStatus([{ status: 'Revoked' }, { status: 'Revoked' }]) === 'Revoked' &&
+      deriveWebsiteCampaignStatus([{ status: 'Expired' }]) === 'Expired';
+
+    const csvOutput = exportCampaignRowsToCsv(
+      [
+        {
+          id: 'p1',
+          campaignId: 'camp_1',
+          label: 'Oakwood Dental',
+          slug: 'oakwooddental',
+          templateKey: 'tpl_1',
+          expiresAt: '2027-01-01T00:00:00.000Z',
+          viewCount: 3,
+          leadSnapshot: buildCampaignLeadSnapshot(sampleLeadA),
+          status: 'Active',
+          previewUrl: 'https://camp-template.example.com/oakwooddental',
+        },
+        {
+          id: 'p2',
+          campaignId: 'camp_1',
+          label: 'Oakwood Dental',
+          slug: 'oakwooddental-2',
+          templateKey: 'tpl_1',
+          expiresAt: '2027-01-01T00:00:00.000Z',
+          viewCount: 0,
+          leadSnapshot: buildCampaignLeadSnapshot(sampleLeadB),
+          status: 'Active',
+          previewUrl: 'https://camp-template.example.com/oakwooddental-2',
+        },
+      ],
+      [sampleLeadA, sampleLeadB]
+    );
+
+    const csvLines = csvOutput.slice(1).split('\r\n');
+    const csvOk =
+      csvOutput.startsWith('\uFEFF') &&
+      csvLines[0] === 'business_name,city,niche,link,status,expires_at,email' &&
+      csvLines[1].includes('Oakwood Dental,Galway,Cosmetic Dentistry,https://camp-template.example.com/oakwooddental,Active,2027-01-01T00:00:00.000Z,aoife@oakwooddental.ie') &&
+      csvLines[2].endsWith(',');
+
+    results.push({
+      test: 'Website Campaign (2): derives Active/Partly revoked/Revoked/Expired and exports UTF-8 BOM CSV with local email lookup',
+      passed: statusOk && csvOk,
+    });
+
+    // 3. Forbidden-fields check blocks campaign_id, lead_snapshot, website_campaigns in client/partner/guest/public
+    const campClientLeak = assertNoForbiddenFieldsInPortalViewModel({
+      campaign_id: 'camp_1',
+      lead_snapshot: { lead_id: 'l1' },
+    });
+    const campPartnerLeak = assertNoForbiddenFieldsInPartnerPortalViewModel({
+      websiteCampaigns: [],
+      campaignId: 'camp_1',
+    });
+    const campGuestLeak = assertNoForbiddenFieldsInGuestPortalViewModel({
+      leadSnapshot: {},
+    });
+    const campPublicLeak = assertNoForbiddenFieldsInPublicPreview({
+      website_campaigns: [],
+    });
+
+    results.push({
+      test: 'Website Campaign (3): Forbidden-fields assertions block campaign_id, lead_snapshot, website_campaigns across client/partner/guest/public models',
+      passed:
+        !campClientLeak.clean &&
+        !campPartnerLeak.clean &&
+        !campGuestLeak.clean &&
+        !campPublicLeak.clean,
+    });
+
+    // 4. End-to-end mock Supabase RPC + SELECT for campaign lifecycle
+    const mockCampaignsDb: any[] = [];
+    const mockPreviewsDb: any[] = [];
+    const campaignRpcCalls: Array<{ fnName: string; args: any }> = [];
+
+    const makeMockTableQuery = (tableName: string) => {
+      const state: {
+        filters: Record<string, any>;
+        isNullCols: string[];
+        notNullCols: string[];
+        updatePayload: Record<string, any> | null;
+      } = {
+        filters: {},
+        isNullCols: [],
+        notNullCols: [],
+        updatePayload: null,
+      };
+      const getSource = () => (tableName === 'website_campaigns' ? mockCampaignsDb : mockPreviewsDb);
+      const execRows = () =>
+        getSource().filter((row) => {
+          for (const [k, v] of Object.entries(state.filters)) {
+            if (row[k] !== v) return false;
+          }
+          for (const col of state.isNullCols) {
+            if (row[col] !== null && row[col] !== undefined) return false;
+          }
+          for (const col of state.notNullCols) {
+            if (row[col] === null || row[col] === undefined) return false;
+          }
+          return true;
+        });
+
+      const builder: any = {
+        select() {
+          if (state.updatePayload) {
+            const matched = execRows();
+            matched.forEach((r) => Object.assign(r, state.updatePayload));
+            return {
+              single: async () => ({ data: matched[0] || null, error: null }),
+            };
+          }
+          return builder;
+        },
+        update(payload: Record<string, any>) {
+          state.updatePayload = payload;
+          return builder;
+        },
+        eq(col: string, val: any) {
+          state.filters[col] = val;
+          if (state.updatePayload && col === 'id' && 'deleted_at' in state.updatePayload) {
+            const matched = execRows();
+            matched.forEach((r) => Object.assign(r, state.updatePayload));
+            return Promise.resolve({ error: null });
+          }
+          return builder;
+        },
+        is(col: string, val: any) {
+          if (val === null) state.isNullCols.push(col);
+          return builder;
+        },
+        not(col: string, op: string, val: any) {
+          if (op === 'is' && val === null) state.notNullCols.push(col);
+          return builder;
+        },
+        order: async () => ({ data: execRows(), error: null }),
+        then(onFulfilled: any, onRejected: any) {
+          return Promise.resolve({ data: execRows(), error: null }).then(onFulfilled, onRejected);
+        },
+      };
+      return builder;
+    };
+
+    const mockCampSupabase: any = {
+      auth: {
+        getSession: async () => ({ data: { session: { user: { id: 'admin-1' } } }, error: null }),
+      },
+      rpc: async (fnName: string, args: any) => {
+        campaignRpcCalls.push({ fnName, args });
+        if (fnName === 'create_website_campaign') {
+          const cid = `camp_${mockCampaignsDb.length + 1}`;
+          const exp = new Date(Date.now() + Number(args.p_days) * 86400000).toISOString();
+          const now = new Date().toISOString();
+          mockCampaignsDb.push({
+            id: cid,
+            name: args.p_name,
+            template_key: args.p_template_key,
+            days: args.p_days,
+            item_count: args.p_items.length,
+            is_demo: Boolean(args.p_is_demo),
+            created_at: now,
+            deleted_at: null,
+          });
+          const outItems = args.p_items.map((it: any, idx: number) => {
+            const pid = `cprev_${mockPreviewsDb.length + 1}`;
+            const baseSlug = computePreviewSlugLocal(it.label);
+            const slug = mockPreviewsDb.some((r) => r.slug === baseSlug) ? `${baseSlug}-${idx + 1}` : baseSlug;
+            mockPreviewsDb.push({
+              id: pid,
+              campaign_id: cid,
+              label: it.label,
+              slug,
+              template_key: args.p_template_key,
+              expires_at: exp,
+              revoked_at: null,
+              deleted_at: null,
+              view_count: idx === 0 ? 4 : 2,
+              last_viewed_at: idx === 0 ? now : null,
+              lead_snapshot: it.snapshot,
+              created_at: now,
+            });
+            return { index: idx, label: it.label, slug, id: pid };
+          });
+          return {
+            data: { campaign_id: cid, count: outItems.length, expires_at: exp, items: outItems },
+            error: null,
+          };
+        }
+        if (fnName === 'revoke_website_campaign') {
+          const now = new Date().toISOString();
+          let count = 0;
+          mockPreviewsDb.forEach((r) => {
+            if (r.campaign_id === args.p_campaign_id && !r.revoked_at && !r.deleted_at) {
+              r.revoked_at = now;
+              count += 1;
+            }
+          });
+          return { data: count, error: null };
+        }
+        if (fnName === 'delete_website_campaign') {
+          const now = new Date().toISOString();
+          mockCampaignsDb.forEach((c) => {
+            if (c.id === args.p_campaign_id) c.deleted_at = now;
+          });
+          mockPreviewsDb.forEach((r) => {
+            if (r.campaign_id === args.p_campaign_id) r.deleted_at = now;
+          });
+          return { data: null, error: null };
+        }
+        return { data: null, error: { message: `Unknown RPC ${fnName}` } };
+      },
+      from: (tableName: string) => makeMockTableQuery(tableName),
+    };
+
+    const itemsPayload = buildCampaignPayloadItems({
+      leads: [sampleLeadA, sampleLeadB],
+      manifest: campManifest,
+      sharedFormConfig: sharedCfg,
+      sharedTouchedKeys: sharedTouched,
+      cityFieldKey: 'details.locationLabel',
+    });
+    const createdCamp = await createWebsiteCampaign(
+      {
+        name: 'Campaign - Nov 20, 2026',
+        templateKey: 'tpl_camp_react',
+        days: 60,
+        items: itemsPayload,
+        isDemo: true,
+      },
+      'Test Admin',
+      mockCampSupabase
+    );
+
+    const listedAfterCreate = await listWebsiteCampaigns(
+      { templatePreviewUrlsByKey: { tpl_camp_react: campManifest.previewUrl } },
+      mockCampSupabase
+    );
+    const earlierLeadIds = await listLeadIdsWithEarlierCampaignLinks(mockCampSupabase);
+
+    // Revoke 1 row -> Partly revoked
+    await revokeWebsitePreviewLink(createdCamp.items[0].id, undefined, 'Test Admin', mockCampSupabase);
+    const listedAfterPartialRevoke = await listWebsiteCampaigns(
+      { templatePreviewUrlsByKey: { tpl_camp_react: campManifest.previewUrl } },
+      mockCampSupabase
+    );
+
+    // Revoke all -> Revoked
+    const revokedAllCount = await revokeWebsiteCampaign(createdCamp.campaignId, 'Test Admin', mockCampSupabase);
+    const listedAfterRevokeAll = await listWebsiteCampaigns(
+      { templatePreviewUrlsByKey: { tpl_camp_react: campManifest.previewUrl } },
+      mockCampSupabase
+    );
+
+    // Soft-delete campaign -> disappears from list
+    await deleteWebsiteCampaign(createdCamp.campaignId, 'Test Admin', mockCampSupabase);
+    const listedAfterDelete = await listWebsiteCampaigns(
+      { templatePreviewUrlsByKey: { tpl_camp_react: campManifest.previewUrl } },
+      mockCampSupabase
+    );
+
+    const campActs = await getLeadActivities('website-studio');
+    const campAuditClean =
+      campActs.some((a) => a.text.includes('Website campaign "Campaign - Nov 20, 2026" created')) &&
+      campActs.some((a) => a.text.includes('Website campaign revoked')) &&
+      campActs.some((a) => a.text.includes('Website campaign soft-deleted')) &&
+      campActs.every((a) => !a.text.includes('aoife@oakwooddental.ie'));
+
+    const revokeRpcCalls = campaignRpcCalls.filter((c) => c.fnName === 'revoke_website_campaign');
+    const deleteRpcCalls = campaignRpcCalls.filter((c) => c.fnName === 'delete_website_campaign');
+
+    // Verify object/array RPC count parsing and real RPC error surfacing
+    const objectCountClient: any = {
+      auth: mockCampSupabase.auth,
+      rpc: async () => ({ data: [{ revoked_count: 7 }], error: null }),
+    };
+    const parsedObjectCount = await revokeWebsiteCampaign('camp_obj', 'Test Admin', objectCountClient);
+
+    const failingRpcClient: any = {
+      auth: mockCampSupabase.auth,
+      rpc: async () => ({ data: null, error: { message: 'RPC failed: campaign locked', details: 'audit table error' } }),
+    };
+    let revokeErrorMsg = '';
+    try {
+      await revokeWebsiteCampaign('camp_fail', 'Test Admin', failingRpcClient);
+    } catch (err: any) {
+      revokeErrorMsg = err?.message || '';
+    }
+    let deleteErrorMsg = '';
+    try {
+      await deleteWebsiteCampaign('camp_fail', 'Test Admin', failingRpcClient);
+    } catch (err: any) {
+      deleteErrorMsg = err?.message || '';
+    }
+
+    const lifecycleOk =
+      createdCamp.count === 2 &&
+      campaignRpcCalls[0]?.fnName === 'create_website_campaign' &&
+      campaignRpcCalls[0]?.args?.p_is_demo === true &&
+      listedAfterCreate.length === 1 &&
+      listedAfterCreate[0].isDemo === true &&
+      listedAfterCreate[0].totalViews === 6 &&
+      listedAfterCreate[0].status === 'Active' &&
+      listedAfterCreate[0].items[0].previewUrl === 'https://camp-template.example.com/oakwooddental' &&
+      listedAfterCreate[0].items[1].previewUrl === 'https://camp-template.example.com/oakwooddental-2' &&
+      earlierLeadIds.has('lead_camp_1') &&
+      earlierLeadIds.has('lead_camp_2') &&
+      listedAfterPartialRevoke[0].status === 'Partly revoked' &&
+      revokedAllCount === 1 &&
+      revokeRpcCalls.length === 1 &&
+      revokeRpcCalls[0].args?.p_campaign_id === createdCamp.campaignId &&
+      listedAfterRevokeAll[0].status === 'Revoked' &&
+      deleteRpcCalls.length === 1 &&
+      deleteRpcCalls[0].args?.p_campaign_id === createdCamp.campaignId &&
+      listedAfterDelete.length === 0 &&
+      parsedObjectCount === 7 &&
+      revokeErrorMsg.includes('campaign locked') &&
+      deleteErrorMsg.includes('campaign locked') &&
+      campAuditClean;
+
+    results.push({
+      test: 'Website Campaign (4): RPC create/revoke/delete lifecycle, single-RPC guarantee, error propagation, 1-card aggregation, and clean audit',
+      passed: lifecycleOk,
+    });
+  } catch (err: any) {
+    results.push({ test: 'Website Campaign Suite', passed: false, message: err?.message || String(err) });
+  }
+  return results;
+}
+
+export async function runGitHubScanUxTests(): Promise<
+  Array<{ test: string; passed: boolean; message?: string }>
+> {
+  const results: Array<{ test: string; passed: boolean; message?: string }> = [];
+
+  // 13. GitHub Scan UX, Helper HTML Ignore, Error Grouping, email/url/tel Field Types & Template Update Preservation
+  try {
+    // A. Field types email, url, tel accepted + soft format warnings + outbound config
+    const contactManifest: ReactTemplateManifest = {
+      schemaVersion: 1,
+      name: 'Contact Typed Template',
+      previewUrl: 'https://contact-tpl.vercel.app',
+      groups: [
+        { id: 'contact', label: 'Contact details', order: 1 },
+      ],
+      fields: [
+        { key: 'details.email', label: 'Email', type: 'email', group: 'contact', defaultValue: 'hello@clinic.ie' },
+        { key: 'details.website', label: 'Website URL', type: 'url', group: 'contact' },
+        { key: 'details.phone', label: 'Phone', type: 'tel', group: 'contact' },
+      ],
+    };
+    const contactValidation = validateReactTemplateManifest(contactManifest);
+    const typesInAllowed =
+      ALLOWED_FIELD_TYPES.includes('email') &&
+      ALLOWED_FIELD_TYPES.includes('url') &&
+      ALLOWED_FIELD_TYPES.includes('tel');
+
+    const badTypeMsg = validateReactTemplateManifest({
+      schemaVersion: 1,
+      name: 'Bad',
+      previewUrl: 'https://example.com',
+      fields: [{ key: 'x', label: 'X', type: 'weird' as any }],
+    }).errors.join(' ');
+    const errorMentionsNewTypes =
+      badTypeMsg.includes('email') && badTypeMsg.includes('url') && badTypeMsg.includes('tel');
+
+    const softWarningsOk =
+      getTextFormatSoftWarning('email', 'not-an-email') !== null &&
+      getTextFormatSoftWarning('email', 'team@openhours.ie') === null &&
+      getTextFormatSoftWarning('email', '') === null &&
+      getTextFormatSoftWarning('url', 'openhours.ie') !== null &&
+      getTextFormatSoftWarning('url', 'https://openhours.ie') === null &&
+      getTextFormatSoftWarning('tel', 'abc') !== null &&
+      getTextFormatSoftWarning('tel', '+353 1 234 5678') === null;
+
+    const contactOutbound = buildReactOutboundConfig(
+      contactManifest,
+      { details: { email: 'not-valid-yet', website: 'https://oakwood.ie', phone: '+353 1 555 0100' } },
+      new Set(['details.email', 'details.website', 'details.phone'])
+    );
+    const outboundKeepsSoftWarnedValues =
+      contactOutbound.details?.email === 'not-valid-yet' &&
+      contactOutbound.details?.website === 'https://oakwood.ie' &&
+      contactOutbound.details?.phone === '+353 1 555 0100';
+
+    results.push({
+      test: 'GitHub Scan UX (1): email, url, tel manifest field types accepted with non-blocking soft warnings',
+      passed:
+        contactValidation.valid &&
+        typesInAllowed &&
+        errorMentionsNewTypes &&
+        softWarningsOk &&
+        outboundKeepsSoftWarnedValues,
+    });
+
+    // B. Validation error grouping per field
+    const grouped = groupValidationErrorsByField([
+      'Field "fields[details.hero.title].label": Field is missing a label.',
+      'Field "fields[details.hero.title].type": Field has invalid type "foo".',
+      'Field "lists[details.services].itemFields": List must have a non-empty itemFields array.',
+      'Field "previewUrl": previewUrl is required (must start with https://).',
+      'Unexpected manifest root error.',
+    ]);
+    const groupingOk =
+      grouped.length === 4 &&
+      grouped[0].field === 'details.hero.title' &&
+      grouped[0].messages.length === 2 &&
+      grouped[1].field === 'details.services' &&
+      grouped[2].field === 'previewUrl' &&
+      grouped[3].field === 'General';
+
+    results.push({
+      test: 'GitHub Scan UX (2): Validation errors grouped cleanly per field',
+      passed: groupingOk,
+    });
+
+    // C. Raw-first 0-API-call React scan + tree-fallback helper HTML ignore + status/ID/config preservation
+    const originalFetch = globalThis.fetch;
+    const makeReactManifestJson = (headlineDefault: string) =>
+      JSON.stringify({
+        schemaVersion: 1,
+        name: 'Bold Local Service',
+        previewUrl: 'https://template-01-five.vercel.app',
+        groups: [
+          { id: 'hero', label: 'Hero banner', order: 1 },
+          { id: 'contact', label: 'Contact', order: 2 },
+        ],
+        fields: [
+          { key: 'details.hero.title', label: 'Headline', type: 'text', group: 'hero', defaultValue: headlineDefault },
+          { key: 'details.contact.email', label: 'Email', type: 'email', group: 'contact' },
+        ],
+      });
+    const mockHtmlTemplate = '<!DOCTYPE html><html><head><style>body{color:#111;}</style></head><body><h1>{{business_name}}</h1></body></html>';
+
+    let currentManifestJson = makeReactManifestJson('Fast Plumbing');
+    const reactScanRequests: Array<{ url: string; hasAuthHeader: boolean }> = [];
+    const htmlScanRequests: Array<{ url: string; hasAuthHeader: boolean }> = [];
+    const subFolderReactRequests: Array<{ url: string; hasAuthHeader: boolean }> = [];
+
+    try {
+      (globalThis as any).fetch = async (url: string, init?: RequestInit) => {
+        const headers = new Headers(init?.headers || {});
+        const hasAuthHeader = headers.has('Authorization');
+
+        if (url.includes('/acme/react-tpl')) {
+          reactScanRequests.push({ url, hasAuthHeader });
+          if (url.includes('raw.githubusercontent.com/acme/react-tpl/') && url.endsWith('/oh-template.json')) {
+            return new Response(currentManifestJson, { status: 200 });
+          }
+          if (url.includes('raw.githubusercontent.com/acme/react-tpl/') && url.endsWith('/public/site.config.json')) {
+            return new Response(JSON.stringify({ details: { hero: { title: 'Fast Plumbing' } } }), { status: 200 });
+          }
+          return new Response('Should not hit api.github.com for root React repo', { status: 500 });
+        }
+
+        if (url.includes('/acme/react-tree-tpl')) {
+          subFolderReactRequests.push({ url, hasAuthHeader });
+          if (url.includes('raw.githubusercontent.com/acme/react-tree-tpl/') && url.endsWith('/templates/oh-template.json')) {
+            return new Response('Not found', { status: 404 });
+          }
+          if (url.includes('/repos/acme/react-tree-tpl/git/trees/')) {
+            return new Response(
+              JSON.stringify({
+                sha: 'head_react_tree_1',
+                tree: [
+                  { path: 'package.json', mode: '100644', type: 'blob', sha: 'sha_pkg' },
+                  { path: 'index.html', mode: '100644', type: 'blob', sha: 'sha_idx' },
+                  { path: 'public/oh-test.html', mode: '100644', type: 'blob', sha: 'sha_pub_html' },
+                  { path: 'src/debug-harness.html', mode: '100644', type: 'blob', sha: 'sha_src_html' },
+                  { path: 'oh-template.json', mode: '100644', type: 'blob', sha: 'blob_tree_v1', size: currentManifestJson.length },
+                ],
+              }),
+              {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-ratelimit-limit': '60',
+                  'x-ratelimit-remaining': '59',
+                  'x-ratelimit-reset': String(Math.floor((Date.now() + 1800_000) / 1000)),
+                },
+              }
+            );
+          }
+          if (url.includes('raw.githubusercontent.com/acme/react-tree-tpl/') && url.endsWith('/oh-template.json')) {
+            return new Response(currentManifestJson, { status: 200 });
+          }
+          return new Response('Not found', { status: 404 });
+        }
+
+        if (url.includes('/acme/html-tpl')) {
+          htmlScanRequests.push({ url, hasAuthHeader });
+          if (url.includes('/repos/acme/html-tpl/git/trees/')) {
+            return new Response(
+              JSON.stringify({
+                sha: 'head_html_1',
+                tree: [
+                  { path: 'templates/clinic.html', mode: '100644', type: 'blob', sha: 'sha_clinic', size: mockHtmlTemplate.length },
+                  { path: 'public/ignore-outside-folder.html', mode: '100644', type: 'blob', sha: 'sha_out' },
+                ],
+              }),
+              {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-ratelimit-limit': '60',
+                  'x-ratelimit-remaining': '58',
+                  'x-ratelimit-reset': String(Math.floor((Date.now() + 1800_000) / 1000)),
+                },
+              }
+            );
+          }
+          if (url.includes('raw.githubusercontent.com/acme/html-tpl/') && url.endsWith('/templates/clinic.html')) {
+            return new Response(mockHtmlTemplate, { status: 200 });
+          }
+          return new Response('Not found', { status: 404 });
+        }
+
+        return new Response('Not found', { status: 404 });
+      };
+
+      const reactSource = await saveTemplateSource({
+        owner: 'acme',
+        repo: 'react-tpl',
+        branch: 'main',
+        folder: '',
+      });
+      const reactScanBefore = await scanGitHubTemplateSource(reactSource, []);
+
+      // Verify 0 api.github.com calls and 0 Authorization headers
+      const reactApiCalls = reactScanRequests.filter((r) => r.url.includes('api.github.com')).length;
+      const reactAuthUsed = reactScanRequests.some((r) => r.hasAuthHeader);
+
+      // Import the scanned React template + create a project using it
+      const scannedReactItem = reactScanBefore.items[0];
+      const firstImport = await importTemplatesFromGitHub(reactSource.id, [
+        {
+          path: scannedReactItem.path,
+          name: scannedReactItem.name,
+          description: scannedReactItem.description,
+          nicheTags: scannedReactItem.nicheTags,
+          html: '',
+          blobSha: scannedReactItem.blobSha || 'blob_react_v1',
+          commitSha: scannedReactItem.commitSha || 'main',
+          templateType: 'react',
+          manifest: scannedReactItem.manifest,
+          previewUrl: scannedReactItem.previewUrl,
+        },
+      ]);
+      const importedTpl = firstImport.templates[0];
+
+      const savedProj = await saveWebsiteProject({
+        title: 'Plumbing Lead Project',
+        templateId: importedTpl.id,
+        templateVersion: importedTpl.version,
+        templateType: 'react',
+        details: { businessName: 'Dublin Pipes', services: [] },
+        brand: { primaryColor: '#D92D50', secondaryColor: '#101828', fontStack: 'Inter', radius: 12, density: 'normal' },
+        variation: { sectionOrder: [], sectionsOn: {}, variants: {}, seed: 1 },
+        reactConfig: { details: { hero: { title: 'Custom Saved Title' }, contact: { email: 'desk@dublinpipes.ie' } } },
+        status: 'Draft',
+        isDemo: true,
+      });
+
+      const allTemplatesAfterImport = await getWebsiteTemplates();
+      const reactScanSameBlob = await scanGitHubTemplateSource(reactSource, allTemplatesAfterImport);
+
+      // Simulate upstream manifest edit -> deterministic blobSha changes -> Update available -> Update preserves same template ID & project config
+      currentManifestJson = makeReactManifestJson('24/7 Emergency Plumbing');
+      const reactScanChangedBlob = await scanGitHubTemplateSource(reactSource, allTemplatesAfterImport);
+      const changedItem = reactScanChangedBlob.items[0];
+      const secondImport = await importTemplatesFromGitHub(reactSource.id, [
+        {
+          path: changedItem.path,
+          name: changedItem.name,
+          description: changedItem.description,
+          nicheTags: changedItem.nicheTags,
+          html: '',
+          blobSha: changedItem.blobSha || 'blob_react_v2',
+          commitSha: changedItem.commitSha || 'main',
+          templateType: 'react',
+          manifest: changedItem.manifest,
+          previewUrl: changedItem.previewUrl,
+        },
+      ]);
+      const updatedTpl = secondImport.templates[0];
+      const projectAfterUpdate = await getWebsiteProjectById(savedProj.id);
+
+      // Tree fallback helper-HTML filtering check (when configured folder skips raw root shortcut)
+      const reactTreeSource = await saveTemplateSource({
+        owner: 'acme',
+        repo: 'react-tree-tpl',
+        branch: 'main',
+        folder: 'templates',
+      });
+      const reactTreeScan = await scanGitHubTemplateSource(reactTreeSource, []);
+
+      // Non-manifest HTML repo scan makes 1 api.github.com tree call + updates rate-limit callback
+      const htmlSource = await saveTemplateSource({
+        owner: 'acme',
+        repo: 'html-tpl',
+        branch: 'main',
+        folder: 'templates',
+      });
+      let observedHtmlRateLimit: any = null;
+      const htmlScan = await scanGitHubTemplateSource(htmlSource, [], {
+        onRateLimitUpdate: (rl) => {
+          observedHtmlRateLimit = rl;
+        },
+      });
+      const htmlApiCalls = htmlScanRequests.filter((r) => r.url.includes('api.github.com')).length;
+
+      const scanFlowOk =
+        reactApiCalls === 0 &&
+        !reactAuthUsed &&
+        reactScanBefore.diagnostics?.apiRequestCount === 0 &&
+        reactScanBefore.diagnostics?.rawMode === true &&
+        reactScanBefore.items.length === 1 &&
+        reactScanBefore.items[0].path === 'oh-template.json' &&
+        reactScanBefore.items[0].status === 'New' &&
+        reactScanSameBlob.items[0].status === 'Unchanged' &&
+        reactScanChangedBlob.items[0].status === 'Update available' &&
+        updatedTpl.id === importedTpl.id &&
+        updatedTpl.version === 2 &&
+        projectAfterUpdate?.reactConfig?.details?.hero?.title === 'Custom Saved Title' &&
+        projectAfterUpdate?.reactConfig?.details?.contact?.email === 'desk@dublinpipes.ie' &&
+        reactTreeScan.ignoredHtmlCount === 2 &&
+        htmlApiCalls === 1 &&
+        observedHtmlRateLimit?.remaining === 58 &&
+        htmlScan.items.length === 1 &&
+        htmlScan.items[0].path === 'templates/clinic.html' &&
+        htmlScan.items[0].status === 'New' &&
+        (htmlScan.ignoredHtmlCount ?? 0) === 0;
+
+      results.push({
+        test: 'GitHub Scan UX (3): React raw-first scan uses 0 api.github.com calls, tree fallback preserves HTML & helper filtering',
+        passed: scanFlowOk,
+      });
+
+      // D. Rate-limit header parsing, plain error message + technical details, persistence, and 10-minute cache
+      const resetFutureMs = Date.now() + 25 * 60 * 1000;
+      const resetEpochSec = Math.floor(resetFutureMs / 1000);
+      const mock403Res = new Response('API rate limit exceeded for 1.2.3.4', {
+        status: 403,
+        headers: {
+          'x-ratelimit-limit': '60',
+          'x-ratelimit-remaining': '0',
+          'x-ratelimit-reset': String(resetEpochSec),
+        },
+      });
+      const parsed403 = extractGitHubRateLimitFromResponse(mock403Res, 'API rate limit exceeded');
+      saveGitHubRateLimitState(parsed403);
+      const persistedRl = getGitHubRateLimitState();
+
+      // Simulate 403 rate-limit thrown on HTML repo fallback
+      (globalThis as any).fetch = async (url: string) => {
+        if (url.includes('raw.githubusercontent.com/')) {
+          return new Response('Not found', { status: 404 });
+        }
+        return new Response('API rate limit exceeded for 1.2.3.4', {
+          status: 403,
+          headers: {
+            'x-ratelimit-limit': '60',
+            'x-ratelimit-remaining': '0',
+            'x-ratelimit-reset': String(resetEpochSec),
+          },
+        });
+      };
+
+      let caughtRateErr: GitHubRateLimitError | null = null;
+      try {
+        await scanGitHubTemplateSource(htmlSource, []);
+      } catch (err: any) {
+        if (err instanceof GitHubRateLimitError) {
+          caughtRateErr = err;
+        }
+      }
+
+      const expectedPlain = buildPlainRateLimitMessage(resetEpochSec * 1000);
+      const expectedHhmm = formatGitHubResetTime(resetEpochSec * 1000);
+
+      // 10-minute cache test & status reconciliation
+      clearGitHubScanCache();
+      const cacheKey = buildGitHubScanCacheKey(reactSource);
+      saveGitHubScanCache(cacheKey, reactScanBefore);
+      const cachedHit = getGitHubScanCache(cacheKey, GITHUB_SCAN_CACHE_TTL_MS);
+      const reconciled = cachedHit
+        ? reconcileScannedItemsWithTemplates(cachedHit.result.items, reactSource.id, [updatedTpl])
+        : [];
+
+      // Reset persisted rate limit back to null cleanly
+      saveGitHubRateLimitState(null);
+
+      const rateAndCacheOk =
+        Boolean(parsed403) &&
+        persistedRl?.remaining === 0 &&
+        persistedRl?.resetAt === resetEpochSec * 1000 &&
+        caughtRateErr !== null &&
+        caughtRateErr.message === expectedPlain &&
+        caughtRateErr.message.includes('60 requests per hour without sign-in') &&
+        caughtRateErr.message.includes(`Try again at ${expectedHhmm}`) &&
+        caughtRateErr.message.includes('Raw template files do not use this limit') &&
+        caughtRateErr.technicalDetails.includes('HTTP 403') &&
+        cachedHit !== null &&
+        cachedHit.cacheKey === cacheKey &&
+        reconciled.length === 1 &&
+        reconciled[0].status === 'Update available';
+
+      results.push({
+        test: 'GitHub Scan UX (4): Rate-limit headers, plain error + details, store persistence, and 10-min scan cache',
+        passed: rateAndCacheOk,
+      });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  } catch (err: any) {
+    results.push({ test: 'GitHub Scan UX Suite', passed: false, message: err?.message || String(err) });
+  }
+  return results;
+}
+
+export async function runStudioCardsTests(): Promise<
+  Array<{ test: string; passed: boolean; message?: string }>
+> {
+  const results: Array<{ test: string; passed: boolean; message?: string }> = [];
+
+  // 1. Settings defaults, clamping & persistence
+  try {
+    const initial = await getWebsiteStudioSettings();
+    const defaultsOk =
+      initial.previewThumbnailsEnabled === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.previewThumbnailsEnabled &&
+      initial.thumbnailViewportWidth === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportWidth &&
+      initial.thumbnailViewportHeight === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportHeight &&
+      initial.maxConcurrentThumbnails === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails &&
+      initial.cardMinWidth === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth &&
+      initial.daysLeftWarnThreshold === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.daysLeftWarnThreshold &&
+      initial.intersectionRootMargin === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.intersectionRootMargin &&
+      initial.thumbnailHandshakeTimeoutMs === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailHandshakeTimeoutMs &&
+      initial.thumbnailResendDelayMs === DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailResendDelayMs;
+
+    const updated = await saveWebsiteStudioSettings(
+      {
+        previewThumbnailsEnabled: false,
+        thumbnailViewportWidth: 1440,
+        thumbnailViewportHeight: 900,
+        maxConcurrentThumbnails: 99, // clamped to 12
+        cardMinWidth: 120, // clamped to 200
+        daysLeftWarnThreshold: 14,
+        intersectionRootMargin: '320px',
+        thumbnailHandshakeTimeoutMs: 6000,
+        thumbnailResendDelayMs: 400,
+      },
+      'Admin'
+    );
+
+    const clampedOk =
+      updated.previewThumbnailsEnabled === false &&
+      updated.thumbnailViewportWidth === 1440 &&
+      updated.thumbnailViewportHeight === 900 &&
+      updated.maxConcurrentThumbnails === 12 &&
+      updated.cardMinWidth === 200 &&
+      updated.daysLeftWarnThreshold === 14 &&
+      updated.intersectionRootMargin === '320px' &&
+      updated.thumbnailHandshakeTimeoutMs === 6000 &&
+      updated.thumbnailResendDelayMs === 400;
+
+    // Restore defaults cleanly
+    await saveWebsiteStudioSettings(
+      {
+        themeColorPresets: [...DEFAULT_THEME_COLOR_PRESETS],
+        ...DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS,
+      },
+      'Admin'
+    );
+
+    results.push({
+      test: 'Studio Cards (1): WebsiteStudioSettings defaults, clamping, and persistence',
+      passed: defaultsOk && clampedOk,
+    });
+  } catch (err: any) {
+    results.push({ test: 'Studio Cards (1)', passed: false, message: err?.message || String(err) });
+  }
+
+  // 2. Thumbnail concurrency queue enforces FIFO maxConcurrent and idempotent release/cancel
+  try {
+    const queue = createThumbnailConcurrencyQueue();
+    const order: string[] = [];
+
+    const rel1 = queue.enqueue(2, () => order.push('t1'));
+    const rel2 = queue.enqueue(2, () => order.push('t2'));
+    const rel3 = queue.enqueue(2, () => order.push('t3'));
+    const rel4 = queue.enqueue(2, () => order.push('t4'));
+
+    const stateWhileFull =
+      order.join(',') === 't1,t2' &&
+      queue.getActiveCount() === 2 &&
+      queue.getPendingCount() === 2;
+
+    // Cancel t3 before it is granted -> only t4 should run when t1 finishes
+    rel3();
+    rel1();
+    rel1(); // idempotent second release
+
+    const stateAfterRelease =
+      order.join(',') === 't1,t2,t4' &&
+      queue.getActiveCount() === 2 &&
+      queue.getPendingCount() === 0;
+
+    rel2();
+    rel4();
+
+    const drainedOk = queue.getActiveCount() === 0 && queue.getPendingCount() === 0;
+
+    results.push({
+      test: 'Studio Cards (2): Thumbnail concurrency queue enforces maxConcurrent, FIFO, cancel, and idempotent release',
+      passed: stateWhileFull && stateAfterRelease && drainedOk,
+    });
+  } catch (err: any) {
+    results.push({ test: 'Studio Cards (2)', passed: false, message: err?.message || String(err) });
+  }
+
+  // 3. Card helpers: title fallback, prefix stripping, daysLeft thresholds, preview stats & campaign config
+  try {
+    const prefixStripped = stripTemplatePrefix('React Template: Modern Clinic Pro') === 'Modern Clinic Pro';
+    const now = new Date('2026-06-01T12:00:00Z').getTime();
+
+    const permanentChip = getDaysLeftChip({ keepPermanently: true, status: 'Draft', warnThresholdDays: 7 }, now);
+    const warnChip = getDaysLeftChip({ expiresAt: '2026-06-05T12:00:00Z', status: 'Shared', warnThresholdDays: 7 }, now);
+    const normalChip = getDaysLeftChip({ expiresAt: '2026-06-20T12:00:00Z', status: 'Shared', warnThresholdDays: 7 }, now);
+    const expiredChip = getDaysLeftChip({ expiresAt: '2026-05-25T12:00:00Z', status: 'Shared', warnThresholdDays: 7 }, now);
+
+    const mockTpl: any = {
+      id: 'tpl_react_1',
+      name: 'React Template: Dental Studio',
+      templateType: 'react',
+      version: 2,
+      groups: [{ id: 'details', label: 'Details' }, { id: 'theme', label: 'Theme' }],
+      manifest: {
+        schemaVersion: 1,
+        name: 'Dental Studio',
+        previewUrl: 'https://preview.example.com',
+        fields: [
+          { key: 'details.businessName', label: 'Name', type: 'text', defaultValue: 'Sample Studio' },
+          { key: 'theme.primaryColor', label: 'Primary', type: 'color', defaultValue: '#0E7090' },
+        ],
+        lists: [{ key: 'services', label: 'Services', itemFields: [] }],
+      },
+      source: { sourceId: 'src_1', path: 'oh-template.json', blobSha: 'b1', commitSha: 'c1', importedAt: '' },
+    };
+
+    const specLine = formatTemplateCardSpecLine(mockTpl);
+    const metaLine = formatCardTemplateMeta(mockTpl, 2, 'react');
+
+    const genericProj: any = {
+      id: 'proj_1',
+      title: 'New Website Concept',
+      templateId: 'tpl_react_1',
+      templateVersion: 2,
+      templateType: 'react',
+      status: 'Shared',
+      mode: 'template',
+      kind: 'client',
+      reactConfig: {
+        details: { businessName: 'Harbour Smile Clinic' },
+        theme: { primaryColor: '#2563EB' },
+      },
+      details: { businessName: '' },
+      brand: { primaryColor: '#D92D50', secondaryColor: '#101828', fontStack: 'sans-serif' },
+      variation: { sectionOrder: [], sectionsOn: {}, variants: {}, seed: 1 },
+      expiresAt: '2026-06-05T12:00:00Z',
+    };
+
+    const cardInfo = getProjectCardDisplayInfo(
+      genericProj,
+      mockTpl,
+      undefined,
+      undefined,
+      { daysLeftWarnThreshold: 7, themeColorPresets: ['#D92D50'] },
+      '#D92D50',
+      now
+    );
+
+    const stats = computeProjectPreviewStats(genericProj, cardInfo.businessLabel, [
+      {
+        id: 'lnk_1',
+        label: 'Harbour Smile Clinic',
+        templateKey: 'tpl_react_1',
+        expiresAt: '2026-07-01T00:00:00Z',
+        viewCount: 14,
+        status: 'Active',
+        previewUrl: 'https://preview.example.com/harboursmileclinic',
+      },
+      {
+        id: 'lnk_2',
+        label: 'Harbour Smile Clinic',
+        templateKey: 'tpl_react_1',
+        expiresAt: '2026-07-01T00:00:00Z',
+        viewCount: 3,
+        status: 'Revoked',
+        previewUrl: 'https://preview.example.com/harboursmileclinic-2',
+      },
+    ]);
+
+    const campCfg = buildCampaignThumbnailConfig(mockTpl, {
+      id: 'camp_1',
+      name: 'Dublin Dental Wave',
+      templateKey: 'tpl_react_1',
+      days: 60,
+      isDemo: false,
+      createdAt: '2026-06-01T00:00:00Z',
+      expiresAt: '2026-07-31T00:00:00Z',
+      itemCount: 3,
+      activeCount: 3,
+      revokedCount: 0,
+      expiredCount: 0,
+      totalViews: 5,
+      status: 'Active',
+      items: [
+        {
+          id: 'row_1',
+          templateKey: 'tpl_react_1',
+          expiresAt: '2026-07-31T00:00:00Z',
+          label: 'Fitzwilliam Dental',
+          slug: 'fitzwilliamdental',
+          status: 'Active',
+          viewCount: 2,
+        },
+      ],
+    });
+
+    const badgeMap = new Map([
+      ['src_1', [{ path: 'oh-template.json', existingTemplateId: 'tpl_react_1', status: 'Update available' }] as any],
+    ]);
+    const syncBadge = resolveTemplateSyncBadge(mockTpl, badgeMap);
+
+    const helpersOk =
+      prefixStripped &&
+      permanentChip?.label === 'Permanent' &&
+      permanentChip?.tone === 'success' &&
+      warnChip?.label === '4 days left' &&
+      warnChip?.tone === 'warning' &&
+      normalChip?.tone === 'neutral' &&
+      expiredChip?.tone === 'danger' &&
+      specLine === '2 sections - 3 fields' &&
+      metaLine === 'Dental Studio - React - v2' &&
+      cardInfo.title === 'Harbour Smile Clinic' &&
+      cardInfo.brandColor === '#2563EB' &&
+      stats.activeCount === 1 &&
+      stats.totalViews === 17 &&
+      campCfg?.details?.businessName === 'Fitzwilliam Dental' &&
+      syncBadge?.label === 'Update available';
+
+    results.push({
+      test: 'Studio Cards (3): Helpers compute title fallback, prefix stripping, warning thresholds, stats, and campaign thumbnail config',
+      passed: helpersOk,
+    });
+  } catch (err: any) {
+    results.push({ test: 'Studio Cards (3)', passed: false, message: err?.message || String(err) });
+  }
+
+  return results;
+}
+
+
 
 
 

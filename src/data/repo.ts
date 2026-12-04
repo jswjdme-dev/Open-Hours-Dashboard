@@ -105,6 +105,8 @@ import {
   WebsiteTemplateSection,
   WebsiteTemplateVariantGroup,
   TemplateSource,
+  GitHubRateLimitInfo,
+  GitHubScanCacheEntry,
   WebsiteTemplateSource,
   WebsiteTemplateVersionHistory,
   DemoSite,
@@ -166,7 +168,18 @@ import {
   WebsitePreviewLink,
   WebsitePreviewListResult,
   CreateWebsitePreviewResult,
+  WebsiteCampaignSnapshot,
+  WebsiteCampaignPreviewRow,
+  WebsiteCampaign,
+  CreateWebsiteCampaignItemInput,
+  CreateWebsiteCampaignResult,
+  PortalWelcomeFlowConfig,
 } from '../types/index.ts';
+import {
+  DEFAULT_PORTAL_WELCOME_FLOW_CONFIG,
+  PORTAL_WELCOME_STORAGE_KEY_PREFIX,
+  mergePortalWelcomeFlowConfig,
+} from '../config/portalWelcomeFlow.ts';
 import type { AttentionItem } from '../lib/metrics.ts';
 import {
   validatePreviewUrl,
@@ -175,6 +188,10 @@ import {
   DEFAULT_ALLOWED_PREVIEW_DOMAINS,
 } from '../lib/customWebsiteValidation.ts';
 import { validateReactTemplateManifest } from '../lib/reactTemplateManifest.ts';
+import {
+  CAMPAIGN_MAX_LEADS,
+  deriveWebsiteCampaignStatus,
+} from '../lib/websiteCampaign.ts';
 import {
   SAMPLE_TEMPLATES,
   renderWebsiteTemplate,
@@ -275,6 +292,8 @@ interface PersistedState {
   demoPins?: DemoPin[];
   revealTokens?: ProjectRevealToken[];
   templateSources?: TemplateSource[];
+  githubScanCache?: Record<string, GitHubScanCacheEntry>;
+  githubRateLimit?: GitHubRateLimitInfo | null;
   customVersions?: CustomVersion[];
   websiteStudioSettings?: WebsiteStudioSettings;
   leadCustomFields?: LeadCustomFieldDefinition[];
@@ -2214,6 +2233,16 @@ let revealTokensStore: ProjectRevealToken[] =
 let templateSourcesStore: TemplateSource[] =
   persisted?.templateSources || [];
 
+let githubScanCacheStore: Record<string, GitHubScanCacheEntry> =
+  persisted?.githubScanCache && typeof persisted.githubScanCache === 'object'
+    ? { ...persisted.githubScanCache }
+    : {};
+
+let githubRateLimitStore: GitHubRateLimitInfo | null =
+  persisted?.githubRateLimit && typeof persisted.githubRateLimit === 'object'
+    ? { ...persisted.githubRateLimit }
+    : null;
+
 export let customVersionsStore: CustomVersion[] =
   persisted?.customVersions || [
     {
@@ -2235,6 +2264,29 @@ export let customVersionsStore: CustomVersion[] =
     },
   ];
 
+export const DEFAULT_THEME_COLOR_PRESETS: string[] = [
+  '#D92D50',
+  '#0E7090',
+  '#15803D',
+  '#2563EB',
+  '#7C3AED',
+  '#B45309',
+  '#0F172A',
+  '#1F2937',
+];
+
+export const DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS = {
+  previewThumbnailsEnabled: true,
+  thumbnailViewportWidth: 1280,
+  thumbnailViewportHeight: 800,
+  maxConcurrentThumbnails: 4,
+  cardMinWidth: 260,
+  daysLeftWarnThreshold: 7,
+  intersectionRootMargin: '200px',
+  thumbnailHandshakeTimeoutMs: 8000,
+  thumbnailResendDelayMs: 500,
+} as const;
+
 export let websiteStudioSettingsStore: WebsiteStudioSettings =
   persisted?.websiteStudioSettings || {
     templateRepo: '',
@@ -2242,6 +2294,8 @@ export let websiteStudioSettingsStore: WebsiteStudioSettings =
     demoLifetimeDays: 60,
     revealIntroPrefix: 'Prepared for',
     revealIntroSuffix: 'by Open Hours',
+    themeColorPresets: [...DEFAULT_THEME_COLOR_PRESETS],
+    ...DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS,
   };
 
 export const DEFAULT_PORTAL_EXPERIENCE_CONFIG: PortalExperienceConfig = {
@@ -2263,6 +2317,7 @@ export const DEFAULT_PORTAL_EXPERIENCE_CONFIG: PortalExperienceConfig = {
   welcomeOfferText: '',
   weeklySnapshotWeekday: 1,
   bookingLink: 'https://calendly.com/jswjdme/30min',
+  welcomeFlow: mergePortalWelcomeFlowConfig(DEFAULT_PORTAL_WELCOME_FLOW_CONFIG),
 };
 
 const initialWeeklySnapshotsSeed: ClientWeeklySnapshot[] = [
@@ -2308,8 +2363,12 @@ let portalExperienceConfigStore: PortalExperienceConfig =
         ...DEFAULT_PORTAL_EXPERIENCE_CONFIG,
         ...persisted.portalExperienceConfig,
         bookingLink: persisted.portalExperienceConfig.bookingLink || 'https://calendly.com/jswjdme/30min',
+        welcomeFlow: mergePortalWelcomeFlowConfig(persisted.portalExperienceConfig.welcomeFlow),
       }
-    : { ...DEFAULT_PORTAL_EXPERIENCE_CONFIG };
+    : {
+        ...DEFAULT_PORTAL_EXPERIENCE_CONFIG,
+        welcomeFlow: mergePortalWelcomeFlowConfig(DEFAULT_PORTAL_WELCOME_FLOW_CONFIG),
+      };
 
 let weeklySnapshotsStore: ClientWeeklySnapshot[] =
   persisted?.weeklySnapshots || (demoRemovedFlag ? [] : [...initialWeeklySnapshotsSeed]);
@@ -2638,6 +2697,8 @@ export function saveStateToStorage(): void {
       demoPins: demoPinsStore,
       revealTokens: revealTokensStore,
       templateSources: templateSourcesStore,
+      githubScanCache: githubScanCacheStore,
+      githubRateLimit: githubRateLimitStore,
       customVersions: customVersionsStore,
       websiteStudioSettings: websiteStudioSettingsStore,
       leadCustomFields: leadCustomFieldsStore,
@@ -2823,7 +2884,11 @@ export function importDataJson(jsonString: string): {
       websiteProjectsStore = mergeById(websiteProjectsStore, parsed.websiteProjects);
     }
     if (parsed.portalExperienceConfig) {
-      portalExperienceConfigStore = { ...portalExperienceConfigStore, ...parsed.portalExperienceConfig };
+      portalExperienceConfigStore = {
+        ...portalExperienceConfigStore,
+        ...parsed.portalExperienceConfig,
+        welcomeFlow: mergePortalWelcomeFlowConfig(parsed.portalExperienceConfig.welcomeFlow),
+      };
     }
     if (Array.isArray(parsed.weeklySnapshots)) {
       weeklySnapshotsStore = mergeById(weeklySnapshotsStore, parsed.weeklySnapshots);
@@ -4616,6 +4681,14 @@ export function assertNoForbiddenFieldsInPartnerPortalViewModel(data: any): { cl
     'previewToken',
     'tokenHash',
     'token_hash',
+    'slug',
+    'previewSlug',
+    'campaign_id',
+    'campaignId',
+    'lead_snapshot',
+    'leadSnapshot',
+    'website_campaigns',
+    'websiteCampaigns',
   ];
 
   const found: string[] = [];
@@ -7096,6 +7169,14 @@ export function assertNoForbiddenFieldsInPortalViewModel(data: any): { clean: bo
     'previewToken',
     'tokenHash',
     'token_hash',
+    'slug',
+    'previewSlug',
+    'campaign_id',
+    'campaignId',
+    'lead_snapshot',
+    'leadSnapshot',
+    'website_campaigns',
+    'websiteCampaigns',
   ];
 
   const found: string[] = [];
@@ -7280,6 +7361,14 @@ export function assertNoForbiddenFieldsInGuestPortalViewModel(data: any): { clea
     'website_previews',
     'viewCount',
     'view_count',
+    'slug',
+    'previewSlug',
+    'campaign_id',
+    'campaignId',
+    'lead_snapshot',
+    'leadSnapshot',
+    'website_campaigns',
+    'websiteCampaigns',
   ];
 
   function inspect(obj: any, path = '') {
@@ -7366,6 +7455,15 @@ export async function getClientPortalViewModel(clientId: string): Promise<Client
     };
     portalsStore.push(portal);
   }
+  const fallbackWelcomeSeenAt =
+    typeof window !== 'undefined' && window.localStorage
+      ? window.localStorage.getItem(`${PORTAL_WELCOME_STORAGE_KEY_PREFIX}${normalizedId}`) || undefined
+      : undefined;
+  const resolvedPortal: ClientPortal = portal.welcomeSeenAt
+    ? portal
+    : fallbackWelcomeSeenAt
+    ? { ...portal, welcomeSeenAt: fallbackWelcomeSeenAt }
+    : portal;
 
   // Determine client's effective portal feature matrix
   const features = getClientEffectivePortalFeatures(client);
@@ -7399,6 +7497,9 @@ export async function getClientPortalViewModel(clientId: string): Promise<Client
     roiEstimatorEnabled: features.roiEstimator ? (client.roiEstimatorEnabled ?? true) : false,
     welcomeMomentDismissed: client.welcomeMomentDismissed ?? false,
   };
+
+  // Update viewModel portal reference below by mutating local variable alias
+  portal = resolvedPortal;
 
   // Published reports for this client
   const clientReports = monthlyReportsStore
@@ -7984,6 +8085,7 @@ export async function getClientPortalViewModel(clientId: string): Promise<Client
     bookingLink: features.bookMeeting
       ? (portalExperienceConfigStore.bookingLink || 'https://calendly.com/jswjdme/30min')
       : null,
+    welcomeFlow: mergePortalWelcomeFlowConfig(portalExperienceConfigStore.welcomeFlow),
   };
 
   // Run dev security check
@@ -8110,7 +8212,10 @@ export async function clientPortalLogEnquiryOutcome(params: {
 
 export async function getPortalExperienceConfig(): Promise<PortalExperienceConfig> {
   await delay(50);
-  return { ...portalExperienceConfigStore };
+  return {
+    ...portalExperienceConfigStore,
+    welcomeFlow: mergePortalWelcomeFlowConfig(portalExperienceConfigStore.welcomeFlow),
+  };
 }
 
 export async function updatePortalExperienceConfig(
@@ -8121,6 +8226,9 @@ export async function updatePortalExperienceConfig(
   portalExperienceConfigStore = {
     ...portalExperienceConfigStore,
     ...config,
+    welcomeFlow: config.welcomeFlow
+      ? mergePortalWelcomeFlowConfig(config.welcomeFlow)
+      : mergePortalWelcomeFlowConfig(portalExperienceConfigStore.welcomeFlow),
   };
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}_portal_exp`,
@@ -8131,7 +8239,10 @@ export async function updatePortalExperienceConfig(
     createdBy: actor,
   });
   saveStateToStorage();
-  return { ...portalExperienceConfigStore };
+  return {
+    ...portalExperienceConfigStore,
+    welcomeFlow: mergePortalWelcomeFlowConfig(portalExperienceConfigStore.welcomeFlow),
+  };
 }
 
 export async function dismissClientWelcomeMoment(clientId: string, actor = 'client (preview)'): Promise<void> {
@@ -8153,6 +8264,60 @@ export async function dismissClientWelcomeMoment(clientId: string, actor = 'clie
     });
     saveStateToStorage();
   }
+}
+
+export async function markWelcomeSeen(clientId: string, actor = 'client'): Promise<string> {
+  await delay(50);
+  const normalizedId = clientId.startsWith('client-') ? clientId.replace('client-', '') : clientId;
+  const seenAt = new Date().toISOString();
+
+  const portalIdx = portalsStore.findIndex((p) => p.clientId === normalizedId || p.clientId === clientId);
+  if (portalIdx !== -1) {
+    portalsStore[portalIdx] = {
+      ...portalsStore[portalIdx],
+      welcomeSeenAt: seenAt,
+      updatedAt: seenAt,
+    };
+  } else {
+    portalsStore.push({
+      id: `portal_${normalizedId}`,
+      clientId: normalizedId,
+      portalEnabled: true,
+      visibleSections: {
+        projectProgress: true,
+        requests: true,
+        files: true,
+        meetings: true,
+        tickets: true,
+        monthlyReport: true,
+      },
+      welcomeSeenAt: seenAt,
+      createdAt: seenAt,
+      updatedAt: seenAt,
+      isDemo: false,
+    });
+  }
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(`${PORTAL_WELCOME_STORAGE_KEY_PREFIX}${normalizedId}`, seenAt);
+    } catch {
+      // safe fallback
+    }
+  }
+
+  const client = clientsStore.find((c) => c.id === normalizedId || c.id === clientId);
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_welcome_seen`,
+    leadId: client?.id || normalizedId,
+    type: 'note',
+    text: `Client portal welcome flow completed (Actor: ${actor}, seenAt: ${seenAt}).`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actor,
+  });
+  saveStateToStorage();
+  notifyStoreSubscribers();
+  return seenAt;
 }
 
 export async function updateClientSecurityBasics(
@@ -13301,6 +13466,59 @@ export async function archiveTemplateSource(
   return true;
 }
 
+export function getGitHubScanCache(
+  cacheKey: string,
+  ttlMs: number
+): GitHubScanCacheEntry | null {
+  if (!cacheKey) return null;
+  const entry = githubScanCacheStore[cacheKey];
+  if (!entry || typeof entry.cachedAt !== 'number' || !entry.result) {
+    return null;
+  }
+  if (Date.now() - entry.cachedAt >= ttlMs) {
+    delete githubScanCacheStore[cacheKey];
+    saveStateToStorage();
+    return null;
+  }
+  return { ...entry };
+}
+
+export function saveGitHubScanCache(
+  cacheKey: string,
+  result: any
+): GitHubScanCacheEntry {
+  const entry: GitHubScanCacheEntry = {
+    cacheKey,
+    cachedAt: Date.now(),
+    result,
+  };
+  githubScanCacheStore[cacheKey] = entry;
+  saveStateToStorage();
+  return { ...entry };
+}
+
+export function clearGitHubScanCache(cacheKey?: string): void {
+  if (cacheKey) {
+    delete githubScanCacheStore[cacheKey];
+  } else {
+    githubScanCacheStore = {};
+  }
+  saveStateToStorage();
+}
+
+export function getGitHubRateLimitState(): GitHubRateLimitInfo | null {
+  if (!githubRateLimitStore) return null;
+  return { ...githubRateLimitStore };
+}
+
+export function saveGitHubRateLimitState(
+  info: GitHubRateLimitInfo | null
+): GitHubRateLimitInfo | null {
+  githubRateLimitStore = info ? { ...info } : null;
+  saveStateToStorage();
+  return githubRateLimitStore ? { ...githubRateLimitStore } : null;
+}
+
 export async function updateWebsiteTemplateMetadata(
   id: string,
   params: { name: string; description: string; nicheTags: string[] },
@@ -13430,7 +13648,10 @@ export async function importTemplatesFromGitHub(
       existing.templateType = isReact ? 'react' : 'html';
       if (isReact) {
         existing.manifest = item.manifest;
+        existing.groups = item.manifest?.groups;
         existing.previewUrl = item.previewUrl || item.manifest?.previewUrl;
+      } else {
+        existing.groups = undefined;
       }
       existing.source = {
         sourceId,
@@ -13473,6 +13694,7 @@ export async function importTemplatesFromGitHub(
         isDemo: false,
         templateType: isReact ? 'react' : 'html',
         manifest: isReact ? item.manifest : undefined,
+        groups: isReact ? item.manifest?.groups : undefined,
         previewUrl: isReact ? (item.previewUrl || item.manifest?.previewUrl) : undefined,
         createdAt: now,
         updatedAt: now,
@@ -16540,6 +16762,14 @@ export function assertNoForbiddenFieldsInPublicPreview(data: any): { clean: bool
     'hostedPreviewUrl',
     'tokenHash',
     'token_hash',
+    'slug',
+    'previewSlug',
+    'campaign_id',
+    'campaignId',
+    'lead_snapshot',
+    'leadSnapshot',
+    'website_campaigns',
+    'websiteCampaigns',
   ];
 
   const found: string[] = [];
@@ -16577,6 +16807,38 @@ export function assertNoForbiddenFieldsInPublicPreview(data: any): { clean: bool
 // WEBSITE STUDIO: CUSTOM MODE (AI Studio + GitHub) ADDITIVE FUNCTIONS
 // ==========================================
 
+function normalizeThemeColorPresets(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [...DEFAULT_THEME_COLOR_PRESETS];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(trimmed)) continue;
+    const lower = trimmed.toLowerCase();
+    if (!seen.has(lower)) {
+      seen.add(lower);
+      out.push(trimmed.toUpperCase());
+    }
+  }
+  return out.length > 0 ? out : [...DEFAULT_THEME_COLOR_PRESETS];
+}
+
+function clampSettingsInt(val: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+function normalizeRootMargin(val: unknown): string {
+  if (typeof val !== 'string') return DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.intersectionRootMargin;
+  const trimmed = val.trim();
+  if (/^-?\d+(px|%)(\s+-?\d+(px|%)){0,3}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.intersectionRootMargin;
+}
+
 export async function getWebsiteStudioSettings(): Promise<WebsiteStudioSettings> {
   await delay(40);
   return {
@@ -16589,6 +16851,54 @@ export async function getWebsiteStudioSettings(): Promise<WebsiteStudioSettings>
     demoLifetimeDays: websiteStudioSettingsStore.demoLifetimeDays ?? 60,
     revealIntroPrefix: websiteStudioSettingsStore.revealIntroPrefix ?? 'Prepared for',
     revealIntroSuffix: websiteStudioSettingsStore.revealIntroSuffix ?? 'by Open Hours',
+    themeColorPresets: normalizeThemeColorPresets(websiteStudioSettingsStore.themeColorPresets),
+    previewThumbnailsEnabled:
+      typeof websiteStudioSettingsStore.previewThumbnailsEnabled === 'boolean'
+        ? websiteStudioSettingsStore.previewThumbnailsEnabled
+        : DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.previewThumbnailsEnabled,
+    thumbnailViewportWidth: clampSettingsInt(
+      websiteStudioSettingsStore.thumbnailViewportWidth,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportWidth,
+      640,
+      2560
+    ),
+    thumbnailViewportHeight: clampSettingsInt(
+      websiteStudioSettingsStore.thumbnailViewportHeight,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportHeight,
+      400,
+      1600
+    ),
+    maxConcurrentThumbnails: clampSettingsInt(
+      websiteStudioSettingsStore.maxConcurrentThumbnails,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails,
+      1,
+      12
+    ),
+    cardMinWidth: clampSettingsInt(
+      websiteStudioSettingsStore.cardMinWidth,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth,
+      200,
+      480
+    ),
+    daysLeftWarnThreshold: clampSettingsInt(
+      websiteStudioSettingsStore.daysLeftWarnThreshold,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.daysLeftWarnThreshold,
+      1,
+      90
+    ),
+    intersectionRootMargin: normalizeRootMargin(websiteStudioSettingsStore.intersectionRootMargin),
+    thumbnailHandshakeTimeoutMs: clampSettingsInt(
+      websiteStudioSettingsStore.thumbnailHandshakeTimeoutMs,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailHandshakeTimeoutMs,
+      1000,
+      30000
+    ),
+    thumbnailResendDelayMs: clampSettingsInt(
+      websiteStudioSettingsStore.thumbnailResendDelayMs,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailResendDelayMs,
+      0,
+      5000
+    ),
   };
 }
 
@@ -16614,18 +16924,99 @@ export async function saveWebsiteStudioSettings(
   if (typeof settings.revealIntroSuffix === 'string') {
     websiteStudioSettingsStore.revealIntroSuffix = settings.revealIntroSuffix.trim() || 'by Open Hours';
   }
+  if (Array.isArray(settings.themeColorPresets)) {
+    const validHexes: string[] = [];
+    const seen = new Set<string>();
+    for (const c of settings.themeColorPresets) {
+      if (typeof c !== 'string') continue;
+      const trimmed = c.trim();
+      if (!/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(trimmed)) continue;
+      const lower = trimmed.toLowerCase();
+      if (!seen.has(lower)) {
+        seen.add(lower);
+        validHexes.push(trimmed.toUpperCase());
+      }
+    }
+    websiteStudioSettingsStore.themeColorPresets =
+      validHexes.length > 0 ? validHexes : [...DEFAULT_THEME_COLOR_PRESETS];
+  } else if (!Array.isArray(websiteStudioSettingsStore.themeColorPresets)) {
+    websiteStudioSettingsStore.themeColorPresets = [...DEFAULT_THEME_COLOR_PRESETS];
+  }
+
+  if (typeof settings.previewThumbnailsEnabled === 'boolean') {
+    websiteStudioSettingsStore.previewThumbnailsEnabled = settings.previewThumbnailsEnabled;
+  }
+  if (settings.thumbnailViewportWidth !== undefined) {
+    websiteStudioSettingsStore.thumbnailViewportWidth = clampSettingsInt(
+      settings.thumbnailViewportWidth,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportWidth,
+      640,
+      2560
+    );
+  }
+  if (settings.thumbnailViewportHeight !== undefined) {
+    websiteStudioSettingsStore.thumbnailViewportHeight = clampSettingsInt(
+      settings.thumbnailViewportHeight,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailViewportHeight,
+      400,
+      1600
+    );
+  }
+  if (settings.maxConcurrentThumbnails !== undefined) {
+    websiteStudioSettingsStore.maxConcurrentThumbnails = clampSettingsInt(
+      settings.maxConcurrentThumbnails,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.maxConcurrentThumbnails,
+      1,
+      12
+    );
+  }
+  if (settings.cardMinWidth !== undefined) {
+    websiteStudioSettingsStore.cardMinWidth = clampSettingsInt(
+      settings.cardMinWidth,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.cardMinWidth,
+      200,
+      480
+    );
+  }
+  if (settings.daysLeftWarnThreshold !== undefined) {
+    websiteStudioSettingsStore.daysLeftWarnThreshold = clampSettingsInt(
+      settings.daysLeftWarnThreshold,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.daysLeftWarnThreshold,
+      1,
+      90
+    );
+  }
+  if (settings.intersectionRootMargin !== undefined) {
+    websiteStudioSettingsStore.intersectionRootMargin = normalizeRootMargin(settings.intersectionRootMargin);
+  }
+  if (settings.thumbnailHandshakeTimeoutMs !== undefined) {
+    websiteStudioSettingsStore.thumbnailHandshakeTimeoutMs = clampSettingsInt(
+      settings.thumbnailHandshakeTimeoutMs,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailHandshakeTimeoutMs,
+      1000,
+      30000
+    );
+  }
+  if (settings.thumbnailResendDelayMs !== undefined) {
+    websiteStudioSettingsStore.thumbnailResendDelayMs = clampSettingsInt(
+      settings.thumbnailResendDelayMs,
+      DEFAULT_WEBSITE_STUDIO_CARD_SETTINGS.thumbnailResendDelayMs,
+      0,
+      5000
+    );
+  }
 
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}_studio_settings`,
     leadId: 'website-studio',
     type: 'note',
-    text: `Website Studio settings updated by ${actorName}. Lifetime: ${websiteStudioSettingsStore.demoLifetimeDays || 60} days. Prefix: "${websiteStudioSettingsStore.revealIntroPrefix}", Suffix: "${websiteStudioSettingsStore.revealIntroSuffix}".`,
+    text: `Website Studio settings updated by ${actorName}. Lifetime: ${websiteStudioSettingsStore.demoLifetimeDays || 60} days. Prefix: "${websiteStudioSettingsStore.revealIntroPrefix}", Suffix: "${websiteStudioSettingsStore.revealIntroSuffix}". Theme presets: ${(websiteStudioSettingsStore.themeColorPresets || []).length}.`,
     createdAt: new Date().toLocaleString(),
     createdBy: actorName,
   });
 
   saveStateToStorage();
-  return { ...websiteStudioSettingsStore };
+  return getWebsiteStudioSettings();
 }
 
 export async function updateWebsiteProjectMode(
@@ -17012,13 +17403,13 @@ export async function getCustomWebsiteAttentionItems(): Promise<AttentionItem[]>
 // ==========================================
 
 const PREVIEW_SELECT_WITH_CREATED_AND_TOKEN =
-  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, created_at, token';
+  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, created_at, token, slug';
 const PREVIEW_SELECT_WITH_TOKEN =
-  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, token';
+  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, token, slug';
 const PREVIEW_SELECT_WITH_CREATED =
-  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, created_at';
+  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, created_at, slug';
 const PREVIEW_SELECT_STRICT =
-  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at';
+  'id, label, template_key, expires_at, revoked_at, view_count, last_viewed_at, deleted_at, slug';
 
 export function deriveWebsitePreviewStatus(
   expiresAt: string,
@@ -17031,14 +17422,19 @@ export function deriveWebsitePreviewStatus(
   return 'Active';
 }
 
-export function buildReactPreviewPublicUrl(templatePreviewUrl: string, token: string): string {
+export function buildReactPreviewPublicUrl(
+  templatePreviewUrl: string,
+  token: string,
+  slug?: string | null
+): string {
   const cleanUrl = (templatePreviewUrl || '').trim();
-  const cleanToken = (token || '').trim();
+  const cleanSlug = typeof slug === 'string' ? slug.trim().replace(/^\/+/, '') : '';
+  const cleanToken = typeof token === 'string' ? token.trim() : '';
   if (!cleanUrl) {
     throw new Error('Template preview URL is missing. Cannot build hosted preview link.');
   }
-  if (!cleanToken) {
-    throw new Error('Preview token was not returned by Supabase.');
+  if (!cleanSlug && !cleanToken) {
+    throw new Error('Preview slug or token was not returned by Supabase.');
   }
   let parsed: URL;
   try {
@@ -17049,6 +17445,9 @@ export function buildReactPreviewPublicUrl(templatePreviewUrl: string, token: st
   const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
   if (parsed.protocol !== 'https:' && !(isLocalhost && parsed.protocol === 'http:')) {
     throw new Error('Template preview URL must use HTTPS.');
+  }
+  if (cleanSlug) {
+    return `${parsed.origin}/${encodeURIComponent(cleanSlug)}`;
   }
   return `${parsed.origin}/?p=${encodeURIComponent(cleanToken)}`;
 }
@@ -17064,13 +17463,14 @@ function mapSupabasePreviewRow(row: any, templatePreviewUrlOverride?: string): W
   const expiresAt = String(row?.expires_at || '');
   const revokedAt = row?.revoked_at ? String(row.revoked_at) : null;
   const templateKey = String(row?.template_key || '');
+  const rawSlug = typeof row?.slug === 'string' && row.slug.trim().length > 0 ? row.slug.trim() : null;
   const rawToken = typeof row?.token === 'string' && row.token.trim().length > 0 ? row.token.trim() : null;
   const resolvedBaseUrl = resolveTemplatePreviewUrlForKey(templateKey, templatePreviewUrlOverride);
 
   let builtUrl: string | null = null;
-  if (rawToken && resolvedBaseUrl) {
+  if ((rawSlug || rawToken) && resolvedBaseUrl) {
     try {
-      builtUrl = buildReactPreviewPublicUrl(resolvedBaseUrl, rawToken);
+      builtUrl = buildReactPreviewPublicUrl(resolvedBaseUrl, rawToken || '', rawSlug);
     } catch {
       builtUrl = null;
     }
@@ -17080,6 +17480,7 @@ function mapSupabasePreviewRow(row: any, templatePreviewUrlOverride?: string): W
     id: String(row?.id || ''),
     label: String(row?.label || ''),
     templateKey,
+    slug: rawSlug,
     createdAt: row?.created_at ? String(row.created_at) : null,
     expiresAt,
     revokedAt,
@@ -17129,7 +17530,9 @@ function formatSupabasePreviewError(error: any, fallback: string): string {
     return 'Network error contacting Supabase. Check your connection and try again.';
   }
 
-  return rawMsg ? `${fallback}: ${rawMsg}` : fallback;
+  const details = typeof error?.details === 'string' && error.details.trim() ? ` (${error.details.trim()})` : '';
+  const hint = typeof error?.hint === 'string' && error.hint.trim() ? ` [Hint: ${error.hint.trim()}]` : '';
+  return rawMsg ? `${fallback}: ${rawMsg}${details}${hint}` : fallback;
 }
 
 function isMissingCreatedAtColumnError(error: any): boolean {
@@ -17138,6 +17541,15 @@ function isMissingCreatedAtColumnError(error: any): boolean {
   return (
     (code === '42703' || code === 'PGRST204' || msg.includes('does not exist') || msg.includes('schema cache')) &&
     msg.includes('created_at')
+  );
+}
+
+function isMissingSlugColumnError(error: any): boolean {
+  const code = String(error?.code || '');
+  const msg = String(error?.message || '').toLowerCase();
+  return (
+    (code === '42703' || code === 'PGRST204' || msg.includes('does not exist') || msg.includes('schema cache')) &&
+    msg.includes('slug')
   );
 }
 
@@ -17197,6 +17609,7 @@ export async function createWebsitePreviewLink(
     templatePreviewUrl: string;
     days?: number;
     projectId?: string;
+    slug?: string;
   },
   actorName = 'Admin',
   clientOverride?: any
@@ -17231,16 +17644,27 @@ export async function createWebsitePreviewLink(
     throw new Error('Template preview URL must use HTTPS.');
   }
 
+  const cleanCustomSlug = typeof params.slug === 'string' ? params.slug.trim().toLowerCase() : '';
+  if (cleanCustomSlug && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(cleanCustomSlug)) {
+    throw new Error('Custom slug may only contain lowercase letters, digits, and hyphens.');
+  }
+
   const client = await requireAuthenticatedPreviewClient(clientOverride);
+
+  const rpcPayload: Record<string, any> = {
+    p_config: params.config || {},
+    p_label: cleanLabel,
+    p_template_key: cleanTemplateKey,
+    p_days: safeDays,
+  };
+  // Do not send p_slug unless the admin typed a custom one
+  if (cleanCustomSlug) {
+    rpcPayload.p_slug = cleanCustomSlug;
+  }
 
   let rpcResponse: any;
   try {
-    rpcResponse = await client.rpc('create_website_preview', {
-      p_config: params.config || {},
-      p_label: cleanLabel,
-      p_template_key: cleanTemplateKey,
-      p_days: safeDays,
-    });
+    rpcResponse = await client.rpc('create_website_preview', rpcPayload);
   } catch (err: any) {
     throw new Error(formatSupabasePreviewError(err, 'Unable to create hosted preview link'));
   }
@@ -17251,19 +17675,21 @@ export async function createWebsitePreviewLink(
 
   const row = Array.isArray(rpcResponse?.data) ? rpcResponse.data[0] : rpcResponse?.data;
   const token = typeof row?.token === 'string' ? row.token.trim() : '';
+  const slug = typeof row?.slug === 'string' && row.slug.trim().length > 0 ? row.slug.trim() : null;
   const id = String(row?.id || '');
   const expiresAt = String(row?.expires_at || '');
 
-  if (!id || !token || !expiresAt) {
+  if (!id || !expiresAt || (!slug && !token)) {
     throw new Error('Supabase did not return a complete preview link response.');
   }
 
-  const previewUrl = buildReactPreviewPublicUrl(params.templatePreviewUrl, token);
+  const previewUrl = buildReactPreviewPublicUrl(params.templatePreviewUrl, token, slug);
 
   const createdLink: WebsitePreviewLink = {
     id,
     label: cleanLabel,
     templateKey: cleanTemplateKey,
+    slug,
     createdAt: new Date().toISOString(),
     expiresAt,
     revokedAt: null,
@@ -17271,7 +17697,7 @@ export async function createWebsitePreviewLink(
     lastViewedAt: null,
     deletedAt: null,
     status: deriveWebsitePreviewStatus(expiresAt, null),
-    token,
+    token: token || null,
     previewUrl,
   };
 
@@ -17280,7 +17706,7 @@ export async function createWebsitePreviewLink(
     id: `act_${Date.now()}_preview_create`,
     leadId: params.projectId || 'website-studio',
     type: 'note',
-    text: `Hosted preview link created (ID: ${id}, label: "${cleanLabel}", template: ${cleanTemplateKey}, expires: ${expiresAt}) by ${actorName}.`,
+    text: `Hosted preview link created (ID: ${id}, label: "${cleanLabel}"${slug ? `, slug: ${slug}` : ''}, template: ${cleanTemplateKey}, expires: ${expiresAt}) by ${actorName}.`,
     createdAt: new Date().toLocaleString(),
     createdBy: actorName,
   });
@@ -17291,6 +17717,7 @@ export async function createWebsitePreviewLink(
     previewUrl,
     expiresAt,
     token,
+    slug,
   };
 }
 
@@ -17318,19 +17745,29 @@ export async function listWebsitePreviewLinksWithMeta(
     return query.order('expires_at', { ascending: false });
   };
 
+  const runSelectWithFallback = async (withCreated: string, withoutCreated: string) => {
+    let r = await runSelect(withCreated);
+    if (r?.error && isMissingCreatedAtColumnError(r.error)) {
+      r = await runSelect(withoutCreated);
+    }
+    if (r?.error && isMissingSlugColumnError(r.error)) {
+      const noSlugWithCreated = withCreated.replace(/,\s*slug\b/, '');
+      const noSlugWithoutCreated = withoutCreated.replace(/,\s*slug\b/, '');
+      r = await runSelect(noSlugWithCreated);
+      if (r?.error && isMissingCreatedAtColumnError(r.error)) {
+        r = await runSelect(noSlugWithoutCreated);
+      }
+    }
+    return r;
+  };
+
   let res: any;
   try {
-    res = await runSelect(PREVIEW_SELECT_WITH_CREATED_AND_TOKEN);
-    if (res?.error && isMissingCreatedAtColumnError(res.error)) {
-      res = await runSelect(PREVIEW_SELECT_WITH_TOKEN);
-    }
+    res = await runSelectWithFallback(PREVIEW_SELECT_WITH_CREATED_AND_TOKEN, PREVIEW_SELECT_WITH_TOKEN);
     if (res?.error && isTokenColumnSelectError(res.error)) {
       tokenSelectFallbackWarning =
         'Hosted link tokens could not be loaded from Supabase (token column unavailable or restricted). Showing metadata only.';
-      res = await runSelect(PREVIEW_SELECT_WITH_CREATED);
-      if (res?.error && isMissingCreatedAtColumnError(res.error)) {
-        res = await runSelect(PREVIEW_SELECT_STRICT);
-      }
+      res = await runSelectWithFallback(PREVIEW_SELECT_WITH_CREATED, PREVIEW_SELECT_STRICT);
     }
   } catch (err: any) {
     throw new Error(formatSupabasePreviewError(err, 'Unable to load hosted preview links'));
@@ -17397,17 +17834,25 @@ export async function revokeWebsitePreviewLink(
       .single();
   };
 
+  const runUpdateWithFallback = async (withCreated: string, withoutCreated: string) => {
+    let r = await runUpdate(withCreated);
+    if (r?.error && isMissingCreatedAtColumnError(r.error)) {
+      r = await runUpdate(withoutCreated);
+    }
+    if (r?.error && isMissingSlugColumnError(r.error)) {
+      r = await runUpdate(withCreated.replace(/,\s*slug\b/, ''));
+      if (r?.error && isMissingCreatedAtColumnError(r.error)) {
+        r = await runUpdate(withoutCreated.replace(/,\s*slug\b/, ''));
+      }
+    }
+    return r;
+  };
+
   let res: any;
   try {
-    res = await runUpdate(PREVIEW_SELECT_WITH_CREATED_AND_TOKEN);
-    if (res?.error && isMissingCreatedAtColumnError(res.error)) {
-      res = await runUpdate(PREVIEW_SELECT_WITH_TOKEN);
-    }
+    res = await runUpdateWithFallback(PREVIEW_SELECT_WITH_CREATED_AND_TOKEN, PREVIEW_SELECT_WITH_TOKEN);
     if (res?.error && isTokenColumnSelectError(res.error)) {
-      res = await runUpdate(PREVIEW_SELECT_WITH_CREATED);
-      if (res?.error && isMissingCreatedAtColumnError(res.error)) {
-        res = await runUpdate(PREVIEW_SELECT_STRICT);
-      }
+      res = await runUpdateWithFallback(PREVIEW_SELECT_WITH_CREATED, PREVIEW_SELECT_STRICT);
     }
   } catch (err: any) {
     throw new Error(formatSupabasePreviewError(err, 'Unable to revoke preview link'));
@@ -17465,4 +17910,411 @@ export async function softDeleteWebsitePreviewLink(
   saveStateToStorage();
 }
 
+export async function softDeleteWebsiteProject(
+  id: string,
+  actorName = 'Admin'
+): Promise<WebsiteProject> {
+  await delay(60);
+  const found = websiteProjectsStore.find((p) => p.id === id);
+  if (!found) throw new Error(`Project with ID "${id}" not found.`);
+
+  const now = new Date().toISOString();
+  found.deletedAt = now;
+  found.archivedAt = now;
+  found.updatedAt = now;
+
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_proj_delete`,
+    leadId: found.clientId || 'website-studio',
+    type: 'note',
+    text: `Website project "${found.title}" soft-deleted (deletedAt: ${now}) by ${actorName}.`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actorName,
+  });
+
+  saveStateToStorage();
+  notifyStoreSubscribers();
+  return { ...found };
+}
+
+// ==========================================
+// WEBSITE CAMPAIGNS (Supabase website_campaigns + website_previews)
+// ==========================================
+
+export async function createWebsiteCampaign(
+  params: {
+    name: string;
+    templateKey: string;
+    days: number;
+    items: CreateWebsiteCampaignItemInput[];
+    isDemo?: boolean;
+  },
+  actorName = 'Admin',
+  clientOverride?: any
+): Promise<CreateWebsiteCampaignResult> {
+  const cleanName = (params.name || '').trim();
+  const cleanTemplateKey = (params.templateKey || '').trim();
+  if (!cleanName) {
+    throw new Error('Campaign name is required.');
+  }
+  if (!cleanTemplateKey) {
+    throw new Error('Please select a React template for this campaign.');
+  }
+
+  const safeDays = Math.round(Number(params.days));
+  if (!Number.isFinite(safeDays) || safeDays < 1 || safeDays > 365) {
+    throw new Error('Link lifetime (days) must be between 1 and 365.');
+  }
+
+  if (!Array.isArray(params.items) || params.items.length === 0) {
+    throw new Error('Select at least one lead before creating a campaign.');
+  }
+  if (params.items.length > CAMPAIGN_MAX_LEADS) {
+    throw new Error(`Campaigns are limited to ${CAMPAIGN_MAX_LEADS} websites at a time.`);
+  }
+
+  const sanitizedItems = params.items.map((item, idx) => {
+    const cleanLabel = (item?.label || '').trim();
+    if (!cleanLabel) {
+      throw new Error(`Item #${idx + 1} is missing a business name.`);
+    }
+    if (!item?.config || typeof item.config !== 'object' || Array.isArray(item.config)) {
+      throw new Error(`Item #${idx + 1} ("${cleanLabel}") has an invalid config object.`);
+    }
+    const cleanSnapshot: WebsiteCampaignSnapshot = {
+      lead_id: String(item.snapshot?.lead_id || '').trim(),
+      business_name: String(item.snapshot?.business_name || cleanLabel).trim(),
+      city: String(item.snapshot?.city || '').trim(),
+      niche: String(item.snapshot?.niche || '').trim(),
+    };
+    const out: Record<string, any> = {
+      label: cleanLabel,
+      config: item.config,
+      snapshot: cleanSnapshot,
+    };
+    if (typeof item.slug === 'string' && item.slug.trim()) {
+      out.slug = item.slug.trim().toLowerCase();
+    }
+    return out;
+  });
+
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+  const isDemo = params.isDemo !== undefined ? Boolean(params.isDemo) : false;
+
+  let rpcResponse: any;
+  try {
+    rpcResponse = await client.rpc('create_website_campaign', {
+      p_name: cleanName,
+      p_template_key: cleanTemplateKey,
+      p_days: safeDays,
+      p_items: sanitizedItems,
+      p_is_demo: isDemo,
+    });
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to create website campaign'));
+  }
+
+  if (rpcResponse?.error) {
+    throw new Error(formatSupabasePreviewError(rpcResponse.error, 'Unable to create website campaign'));
+  }
+
+  const payload = Array.isArray(rpcResponse?.data) ? rpcResponse.data[0] : rpcResponse?.data;
+  const campaignId = String(payload?.campaign_id || '');
+  const count = Number(payload?.count ?? sanitizedItems.length);
+  const expiresAt = String(payload?.expires_at || '');
+  const returnedItems = Array.isArray(payload?.items)
+    ? payload.items.map((it: any, idx: number) => ({
+        index: typeof it?.index === 'number' ? it.index : idx,
+        label: String(it?.label || ''),
+        slug: String(it?.slug || ''),
+        id: String(it?.id || ''),
+      }))
+    : [];
+
+  if (!campaignId) {
+    throw new Error('Supabase did not return a campaign ID.');
+  }
+
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_campaign_create`,
+    leadId: 'website-studio',
+    type: 'note',
+    text: `Website campaign "${cleanName}" created (ID: ${campaignId}, sites: ${count}, template: ${cleanTemplateKey}, demo: ${isDemo}, expires: ${expiresAt || 'N/A'}) by ${actorName}.`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actorName,
+  });
+  saveStateToStorage();
+  notifyStoreSubscribers();
+
+  return {
+    campaignId,
+    count,
+    expiresAt,
+    items: returnedItems,
+  };
+}
+
+export async function listWebsiteCampaigns(
+  params?: {
+    templatePreviewUrlsByKey?: Record<string, string>;
+  },
+  clientOverride?: any
+): Promise<WebsiteCampaign[]> {
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+
+  let campaignsRes: any;
+  let previewsRes: any;
+  try {
+    campaignsRes = await client
+      .from('website_campaigns')
+      .select('id, name, template_key, days, item_count, is_demo, created_at, deleted_at')
+      .is('deleted_at', null)
+      .order('created_at', { ascending: false });
+
+    let previewQuery = client
+      .from('website_previews')
+      .select(
+        'id, campaign_id, label, slug, template_key, expires_at, revoked_at, deleted_at, view_count, last_viewed_at, lead_snapshot, created_at'
+      )
+      .is('deleted_at', null);
+
+    if (typeof previewQuery.not === 'function') {
+      previewQuery = previewQuery.not('campaign_id', 'is', null);
+    }
+    previewsRes = await previewQuery.order('created_at', { ascending: false });
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to load website campaigns'));
+  }
+
+  if (campaignsRes?.error) {
+    throw new Error(formatSupabasePreviewError(campaignsRes.error, 'Unable to load website campaigns'));
+  }
+  if (previewsRes?.error) {
+    throw new Error(formatSupabasePreviewError(previewsRes.error, 'Unable to load campaign preview links'));
+  }
+
+  const rawCampaigns = ((campaignsRes?.data || []) as any[]).filter((c) => !c?.deleted_at);
+  const rawPreviews = ((previewsRes?.data || []) as any[]).filter(
+    (r) => Boolean(r?.campaign_id) && !r?.deleted_at
+  );
+
+  const urlMap = params?.templatePreviewUrlsByKey || {};
+  const rowsByCampaignId = new Map<string, WebsiteCampaignPreviewRow[]>();
+
+  for (const row of rawPreviews) {
+    const cid = String(row.campaign_id);
+    const tplKey = String(row.template_key || '');
+    const rawSlug = typeof row.slug === 'string' && row.slug.trim() ? row.slug.trim() : null;
+    const resolvedBaseUrl = resolveTemplatePreviewUrlForKey(tplKey, urlMap[tplKey]);
+
+    let builtUrl: string | null = null;
+    if (rawSlug && resolvedBaseUrl) {
+      try {
+        builtUrl = buildReactPreviewPublicUrl(resolvedBaseUrl, '', rawSlug);
+      } catch {
+        builtUrl = null;
+      }
+    }
+
+    const expiresAt = String(row.expires_at || '');
+    const revokedAt = row.revoked_at ? String(row.revoked_at) : null;
+    const rawSnap = row.lead_snapshot && typeof row.lead_snapshot === 'object' ? row.lead_snapshot : null;
+    const leadSnapshot: WebsiteCampaignSnapshot | null = rawSnap
+      ? {
+          lead_id: String(rawSnap.lead_id || ''),
+          business_name: String(rawSnap.business_name || row.label || ''),
+          city: String(rawSnap.city || ''),
+          niche: String(rawSnap.niche || ''),
+        }
+      : null;
+
+    const mappedRow: WebsiteCampaignPreviewRow = {
+      id: String(row.id || ''),
+      campaignId: cid,
+      label: String(row.label || ''),
+      slug: rawSlug,
+      templateKey: tplKey,
+      expiresAt,
+      revokedAt,
+      deletedAt: row.deleted_at ? String(row.deleted_at) : null,
+      viewCount: typeof row.view_count === 'number' ? row.view_count : Number(row.view_count || 0),
+      lastViewedAt: row.last_viewed_at ? String(row.last_viewed_at) : null,
+      createdAt: row.created_at ? String(row.created_at) : null,
+      leadSnapshot,
+      status: deriveWebsitePreviewStatus(expiresAt, revokedAt),
+      previewUrl: builtUrl,
+    };
+
+    const existing = rowsByCampaignId.get(cid) || [];
+    existing.push(mappedRow);
+    rowsByCampaignId.set(cid, existing);
+  }
+
+  return rawCampaigns.map((c) => {
+    const cid = String(c.id || '');
+    const items = rowsByCampaignId.get(cid) || [];
+    const createdAt = String(c.created_at || '');
+    const days = typeof c.days === 'number' ? c.days : Number(c.days || 0);
+
+    let activeCount = 0;
+    let revokedCount = 0;
+    let expiredCount = 0;
+    let totalViews = 0;
+
+    for (const item of items) {
+      totalViews += item.viewCount || 0;
+      if (item.status === 'Revoked') revokedCount += 1;
+      else if (item.status === 'Expired') expiredCount += 1;
+      else activeCount += 1;
+    }
+
+    let expiresAt = items[0]?.expiresAt || '';
+    if (!expiresAt && createdAt && days > 0) {
+      const createdMs = new Date(createdAt).getTime();
+      if (!isNaN(createdMs)) {
+        expiresAt = new Date(createdMs + days * 86400000).toISOString();
+      }
+    }
+
+    return {
+      id: cid,
+      name: String(c.name || ''),
+      templateKey: String(c.template_key || ''),
+      days,
+      itemCount: items.length > 0 ? items.length : Number(c.item_count || 0),
+      isDemo: Boolean(c.is_demo),
+      createdAt,
+      deletedAt: c.deleted_at ? String(c.deleted_at) : null,
+      expiresAt,
+      totalViews,
+      activeCount,
+      revokedCount,
+      expiredCount,
+      status: deriveWebsiteCampaignStatus(items, expiresAt),
+      items,
+    };
+  });
+}
+
+export async function listLeadIdsWithEarlierCampaignLinks(
+  clientOverride?: any
+): Promise<Set<string>> {
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+  let res: any;
+  try {
+    let query = client
+      .from('website_previews')
+      .select('lead_snapshot')
+      .is('deleted_at', null);
+    if (typeof query.not === 'function') {
+      query = query.not('lead_snapshot', 'is', null);
+    }
+    res = await query;
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to check existing campaign leads'));
+  }
+
+  if (res?.error) {
+    throw new Error(formatSupabasePreviewError(res.error, 'Unable to check existing campaign leads'));
+  }
+
+  const ids = new Set<string>();
+  for (const row of (res?.data || []) as any[]) {
+    const lid = row?.lead_snapshot?.lead_id;
+    if (typeof lid === 'string' && lid.trim()) {
+      ids.add(lid.trim());
+    }
+  }
+  return ids;
+}
+
+export async function revokeWebsiteCampaign(
+  campaignId: string,
+  actorName = 'Admin',
+  clientOverride?: any
+): Promise<number> {
+  if (!campaignId) throw new Error('Campaign ID is required.');
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+
+  let res: any;
+  try {
+    res = await client.rpc('revoke_website_campaign', {
+      p_campaign_id: campaignId,
+    });
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to revoke website campaign'));
+  }
+
+  if (res?.error) {
+    throw new Error(formatSupabasePreviewError(res.error, 'Unable to revoke website campaign'));
+  }
+
+  const rawData = res?.data;
+  const rawItem = Array.isArray(rawData) ? rawData[0] : rawData;
+  let parsedCount: number;
+  if (typeof rawItem === 'number') {
+    parsedCount = rawItem;
+  } else if (typeof rawItem === 'string' && rawItem.trim() !== '') {
+    parsedCount = Number(rawItem);
+  } else if (rawItem && typeof rawItem === 'object') {
+    const candidate =
+      rawItem.revoke_website_campaign ??
+      rawItem.revoked_count ??
+      rawItem.count ??
+      Object.values(rawItem)[0];
+    parsedCount = Number(candidate ?? 0);
+  } else {
+    parsedCount = Number(rawItem ?? 0);
+  }
+  const revokedCount = Number.isFinite(parsedCount) ? parsedCount : 0;
+
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_campaign_revoke`,
+    leadId: 'website-studio',
+    type: 'note',
+    text: `Website campaign revoked (ID: ${campaignId}, links revoked: ${revokedCount}) by ${actorName}.`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actorName,
+  });
+  saveStateToStorage();
+  notifyStoreSubscribers();
+  return revokedCount;
+}
+
+export async function deleteWebsiteCampaign(
+  campaignId: string,
+  actorName = 'Admin',
+  clientOverride?: any
+): Promise<void> {
+  if (!campaignId) throw new Error('Campaign ID is required.');
+  const client = await requireAuthenticatedPreviewClient(clientOverride);
+
+  let res: any;
+  try {
+    res = await client.rpc('delete_website_campaign', {
+      p_campaign_id: campaignId,
+    });
+  } catch (err: any) {
+    throw new Error(formatSupabasePreviewError(err, 'Unable to delete website campaign'));
+  }
+
+  if (res?.error) {
+    throw new Error(formatSupabasePreviewError(res.error, 'Unable to delete website campaign'));
+  }
+
+  if (res?.data === false) {
+    throw new Error('Unable to delete website campaign: campaign was not deleted.');
+  }
+
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_campaign_delete`,
+    leadId: 'website-studio',
+    type: 'note',
+    text: `Website campaign soft-deleted (ID: ${campaignId}) by ${actorName}.`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actorName,
+  });
+  saveStateToStorage();
+  notifyStoreSubscribers();
+}
 

@@ -1,6 +1,7 @@
 import {
   ManifestField,
   ManifestFieldType,
+  ManifestGroup,
   ManifestListField,
   ReactTemplateManifest,
   WebsiteTemplateSection,
@@ -11,6 +12,9 @@ import { validatePreviewUrl } from './customWebsiteValidation.ts';
 export const ALLOWED_FIELD_TYPES: readonly ManifestFieldType[] = [
   'text',
   'textarea',
+  'email',
+  'url',
+  'tel',
   'number',
   'color',
   'select',
@@ -21,6 +25,7 @@ export const ALLOWED_FIELD_TYPES: readonly ManifestFieldType[] = [
 
 export const MAX_FIELDS_LIMIT = 200;
 export const MAX_LISTS_LIMIT = 20;
+export const MAX_GROUPS_LIMIT = 30;
 export const MAX_PAYLOAD_BYTES = 6 * 1024 * 1024; // 6 MB
 export const HANDSHAKE_TIMEOUT_MS = 8000;
 export const HANDSHAKE_TIMEOUT_MESSAGE =
@@ -223,6 +228,59 @@ export function validateReactTemplateManifest(
     }
   }
 
+  // Validate groups if present (up to 30 groups)
+  let normalizedGroups: ManifestGroup[] | undefined = undefined;
+  if (raw.groups !== undefined) {
+    if (!Array.isArray(raw.groups)) {
+      errors.push('Field "groups": groups must be an array.');
+    } else if (raw.groups.length > MAX_GROUPS_LIMIT) {
+      errors.push(`Field "groups": Cannot define more than ${MAX_GROUPS_LIMIT} groups in a template manifest.`);
+    } else {
+      const seenGroupIds = new Set<string>();
+      const parsedGroups: ManifestGroup[] = [];
+      raw.groups.forEach((grp: any, gIdx: number) => {
+        if (!grp || typeof grp !== 'object' || Array.isArray(grp)) {
+          errors.push(`Field "groups[${gIdx}]": Group at index ${gIdx} is not an object.`);
+          return;
+        }
+        const gid = typeof grp.id === 'string' ? grp.id.trim() : '';
+        if (!gid) {
+          errors.push(`Field "groups[${gIdx}].id": Group at index ${gIdx} is missing an id.`);
+        } else if (seenGroupIds.has(gid)) {
+          warnings.push(`Group "${gid}": Duplicate group id found; using the first definition.`);
+          return;
+        } else {
+          seenGroupIds.add(gid);
+        }
+
+        const gLabel = typeof grp.label === 'string' ? grp.label.trim() : '';
+        if (!gLabel) {
+          errors.push(`Field "groups[${gid || gIdx}].label": Group is missing a label.`);
+        }
+
+        if (grp.description !== undefined && typeof grp.description !== 'string') {
+          errors.push(`Field "groups[${gid || gIdx}].description": Group description must be a string.`);
+        }
+
+        if (grp.order !== undefined && (typeof grp.order !== 'number' || !Number.isFinite(grp.order))) {
+          errors.push(`Field "groups[${gid || gIdx}].order": Group order must be a finite number.`);
+        }
+
+        if (gid && gLabel) {
+          parsedGroups.push({
+            id: gid,
+            label: gLabel,
+            description: typeof grp.description === 'string' ? grp.description.trim() : undefined,
+            order: typeof grp.order === 'number' && Number.isFinite(grp.order) ? grp.order : gIdx,
+          });
+        }
+      });
+      if (parsedGroups.length > 0) {
+        normalizedGroups = parsedGroups;
+      }
+    }
+  }
+
   // Validate sections if present
   if (raw.sections !== undefined) {
     if (!Array.isArray(raw.sections)) {
@@ -256,13 +314,42 @@ export function validateReactTemplateManifest(
     return { valid: false, errors, warnings, requiresDomainConfirmation, previewHost };
   }
 
+  const normalizedFields: ManifestField[] = fieldsList.map((f: any) => ({
+    ...f,
+    key: typeof f.key === 'string' ? f.key.trim() : f.key,
+    label: typeof f.label === 'string' ? f.label.trim() : f.label,
+    group: typeof f.group === 'string' ? f.group.trim() : f.group,
+    help: typeof f.help === 'string' ? f.help.trim() : undefined,
+    description: typeof f.description === 'string' ? f.description.trim() : undefined,
+  }));
+
+  const normalizedLists: ManifestListField[] = listsList.map((l: any) => ({
+    ...l,
+    key: typeof l.key === 'string' ? l.key.trim() : l.key,
+    label: typeof l.label === 'string' ? l.label.trim() : l.label,
+    group: typeof l.group === 'string' ? l.group.trim() : undefined,
+    help: typeof l.help === 'string' ? l.help.trim() : undefined,
+    description: typeof l.description === 'string' ? l.description.trim() : undefined,
+    itemLabelField: typeof l.itemLabelField === 'string' && l.itemLabelField.trim() ? l.itemLabelField.trim() : undefined,
+    itemFields: Array.isArray(l.itemFields)
+      ? l.itemFields.map((sf: any) => ({
+          ...sf,
+          key: typeof sf.key === 'string' ? sf.key.trim() : sf.key,
+          label: typeof sf.label === 'string' ? sf.label.trim() : sf.label,
+          help: typeof sf.help === 'string' ? sf.help.trim() : undefined,
+          description: typeof sf.description === 'string' ? sf.description.trim() : undefined,
+        }))
+      : [],
+  }));
+
   const manifest: ReactTemplateManifest = {
     schemaVersion: 1,
     name: raw.name.trim(),
     description: raw.description ? raw.description.trim() : undefined,
     previewUrl: raw.previewUrl.trim(),
-    fields: fieldsList,
-    lists: listsList.length > 0 ? listsList : undefined,
+    groups: normalizedGroups,
+    fields: normalizedFields,
+    lists: normalizedLists.length > 0 ? normalizedLists : undefined,
     sections: Array.isArray(raw.sections) ? raw.sections : undefined,
     variants: Array.isArray(raw.variants) ? raw.variants : undefined,
     tags: Array.isArray(raw.tags) ? raw.tags : undefined,
@@ -603,6 +690,9 @@ function coerceManifestFieldValue(field: ManifestField, val: any): any {
     }
     case 'text':
     case 'textarea':
+    case 'email':
+    case 'url':
+    case 'tel':
     case 'color':
     case 'select':
     case 'image':
@@ -892,3 +982,386 @@ export function applyClientRecordToConfig(
 
   return config;
 }
+
+/**
+ * Replaces dots, underscores/hyphens, and camelCase boundaries with spaces, then capitalizes each word.
+ * Used as a fallback label when old templates lack top-level "groups" metadata.
+ */
+export function formatFallbackGroupLabel(prefixOrId: string): string {
+  const raw = (prefixOrId || '').trim();
+  if (!raw) return 'General';
+  const spaced = raw
+    .replace(/[._-]+/g, ' ')
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!spaced) return 'General';
+  return spaced
+    .split(' ')
+    .map((word) => (word.length > 0 ? word.charAt(0).toUpperCase() + word.slice(1) : ''))
+    .join(' ');
+}
+
+/**
+ * Extracts a legacy dot-prefix key from a manifest field key when manifest.groups is absent.
+ */
+export function extractFallbackGroupKey(key: string): string {
+  const k = (key || '').trim();
+  if (!k) return 'general';
+  const lower = k.toLowerCase();
+  const knownPrefixes = [
+    'details.hero',
+    'details.work',
+    'details.footer',
+    'details.about',
+    'details.services',
+    'details.pricing',
+    'details.contact',
+    'details.faq',
+    'details.team',
+    'contact',
+    'brand',
+    'assets',
+    'layout',
+  ];
+  for (const p of knownPrefixes) {
+    if (lower.startsWith(p + '.') || lower === p) {
+      return k.slice(0, p.length);
+    }
+  }
+  const parts = k.split('.');
+  if (parts.length > 2 && parts[0].toLowerCase() === 'details') {
+    return `${parts[0]}.${parts[1]}`;
+  }
+  if (parts.length > 1) {
+    return parts[0];
+  }
+  return 'general';
+}
+
+export interface ResolvedManifestSection {
+  id: string;
+  label: string;
+  description?: string;
+  order: number;
+  fields: ManifestField[];
+  lists: ManifestListField[];
+}
+
+/**
+ * Resolves ordered manifest sections using top-level manifest.groups when defined,
+ * or human-readable fallback group labels derived from group/key prefixes for legacy manifests.
+ */
+export function resolveManifestSections(
+  manifest: ReactTemplateManifest | undefined,
+  options?: { excludeColorFields?: boolean }
+): ResolvedManifestSection[] {
+  if (!manifest) return [];
+  const excludeColors = options?.excludeColorFields ?? true;
+
+  const groupMetaById = new Map<string, { id: string; label: string; description?: string; order: number }>();
+  if (Array.isArray(manifest.groups)) {
+    manifest.groups.forEach((grp, idx) => {
+      if (grp && grp.id && !groupMetaById.has(grp.id)) {
+        groupMetaById.set(grp.id, {
+          id: grp.id,
+          label: grp.label || formatFallbackGroupLabel(grp.id),
+          description: grp.description,
+          order: typeof grp.order === 'number' && Number.isFinite(grp.order) ? grp.order : idx,
+        });
+      }
+    });
+  }
+
+  const sectionMap = new Map<string, ResolvedManifestSection>();
+  let fallbackCounter = 1000;
+
+  const ensureSection = (groupId: string): ResolvedManifestSection => {
+    const existing = sectionMap.get(groupId);
+    if (existing) return existing;
+
+    const declared = groupMetaById.get(groupId);
+    const created: ResolvedManifestSection = declared
+      ? {
+          id: declared.id,
+          label: declared.label,
+          description: declared.description,
+          order: declared.order,
+          fields: [],
+          lists: [],
+        }
+      : {
+          id: groupId,
+          label: groupId === 'lists' ? 'Lists' : formatFallbackGroupLabel(groupId),
+          order: fallbackCounter++,
+          fields: [],
+          lists: [],
+        };
+    sectionMap.set(groupId, created);
+    return created;
+  };
+
+  (manifest.fields || []).forEach((field) => {
+    if (excludeColors && field.type === 'color') return;
+    const declaredGroupId = typeof field.group === 'string' && field.group.trim() ? field.group.trim() : '';
+    const targetId = declaredGroupId || extractFallbackGroupKey(field.key);
+    ensureSection(targetId).fields.push(field);
+  });
+
+  (manifest.lists || []).forEach((lst) => {
+    const declaredGroupId = typeof lst.group === 'string' && lst.group.trim() ? lst.group.trim() : '';
+    const targetId = declaredGroupId || (groupMetaById.size > 0 ? 'lists' : 'lists');
+    ensureSection(targetId).lists.push(lst);
+  });
+
+  return Array.from(sectionMap.values())
+    .filter((sec) => sec.fields.length > 0 || sec.lists.length > 0)
+    .sort((a, b) => a.order - b.order);
+}
+
+export function isValidHexColor(value: string): boolean {
+  return /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test((value || '').trim());
+}
+
+export function expandHexForPicker(hex: string, fallback = '#111111'): string {
+  const clean = (hex || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(clean)) return clean;
+  if (/^#[0-9a-fA-F]{3}$/.test(clean)) {
+    const r = clean[1];
+    const g = clean[2];
+    const b = clean[3];
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return fallback;
+}
+
+export function validateImageUrlOrPath(value: string): string | null {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw) return null;
+  if (raw.startsWith('/')) {
+    if (raw.startsWith('//')) {
+      return 'Site image paths must start with a single "/" (for example, /images/hero.jpg).';
+    }
+    return null;
+  }
+  if (raw.toLowerCase().startsWith('https://')) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'https:' && Boolean(parsed.hostname)) {
+        return null;
+      }
+    } catch {
+      return 'Enter a valid https:// image URL or a path starting with /.';
+    }
+  }
+  return 'Image link must be an https:// URL or a site path starting with /.';
+}
+
+export function resolveImagePreviewSrc(value: string, templatePreviewUrl?: string): string | null {
+  const raw = typeof value === 'string' ? value.trim() : '';
+  if (!raw || validateImageUrlOrPath(raw) !== null) return null;
+  if (raw.startsWith('/')) {
+    if (templatePreviewUrl) {
+      try {
+        const origin = new URL(templatePreviewUrl).origin;
+        if (origin && origin !== 'null') {
+          return new URL(raw, origin).toString();
+        }
+      } catch {
+        // Fallback to raw path below
+      }
+    }
+    return raw;
+  }
+  return raw;
+}
+
+/**
+ * Finds the paired alt-text field for an image field inside a field list (top-level or list itemFields).
+ */
+export function findPairedAltField(
+  imageField: ManifestField,
+  allFields: ManifestField[]
+): ManifestField | null {
+  if (!imageField || imageField.type !== 'image' || !Array.isArray(allFields)) return null;
+
+  const textCandidates = allFields.filter(
+    (f) => f.key !== imageField.key && (f.type === 'text' || f.type === 'textarea')
+  );
+  if (textCandidates.length === 0) return null;
+
+  const explicitKey = (imageField as any).altFieldKey || (imageField as any).altKey;
+  if (typeof explicitKey === 'string' && explicitKey.trim()) {
+    const exactExplicit = textCandidates.find((f) => f.key === explicitKey.trim());
+    if (exactExplicit) return exactExplicit;
+  }
+
+  const key = imageField.key;
+  const lastDot = key.lastIndexOf('.');
+  const prefix = lastDot >= 0 ? key.slice(0, lastDot + 1) : '';
+  const leaf = lastDot >= 0 ? key.slice(lastDot + 1) : key;
+  const stem = leaf.replace(/(Url|Src|Image|Photo)$/i, '');
+
+  const candidateKeys = [
+    `${key}Alt`,
+    `${key}AltText`,
+    `${key}_alt`,
+    `${key}.alt`,
+    `${prefix}${stem}Alt`,
+    `${prefix}${stem}AltText`,
+    `${prefix}${leaf}Alt`,
+    `${prefix}alt`,
+    `${prefix}altText`,
+    `${prefix}imageAlt`,
+  ];
+
+  const byLowerKey = new Map<string, ManifestField>();
+  textCandidates.forEach((f) => byLowerKey.set(f.key.toLowerCase(), f));
+
+  for (const cand of candidateKeys) {
+    const match = byLowerKey.get(cand.toLowerCase());
+    if (match) return match;
+  }
+
+  // Fallback: if this parent object has only 1 image field and 1 *alt* text field, pair them
+  const sameParentImages = allFields.filter((f) => {
+    if (f.type !== 'image') return false;
+    const fDot = f.key.lastIndexOf('.');
+    const fPrefix = fDot >= 0 ? f.key.slice(0, fDot + 1) : '';
+    return fPrefix === prefix;
+  });
+  const sameParentAltFields = textCandidates.filter((f) => {
+    const fDot = f.key.lastIndexOf('.');
+    const fPrefix = fDot >= 0 ? f.key.slice(0, fDot + 1) : '';
+    if (fPrefix !== prefix) return false;
+    const fLeaf = fDot >= 0 ? f.key.slice(fDot + 1) : f.key;
+    return /alt/i.test(fLeaf);
+  });
+
+  if (sameParentImages.length === 1 && sameParentAltFields.length === 1) {
+    return sameParentAltFields[0];
+  }
+
+  return null;
+}
+
+export function isManifestFieldFilled(field: ManifestField, value: any): boolean {
+  if (value === undefined || value === null) return false;
+  switch (field.type) {
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'number':
+      if (typeof value === 'number') return !Number.isNaN(value);
+      return String(value).trim().length > 0;
+    default:
+      return String(value).trim().length > 0;
+  }
+}
+
+/**
+ * Non-blocking soft format warning for email, url, and tel manifest fields.
+ * Returns null when empty or valid; never blocks saving.
+ */
+export function getTextFormatSoftWarning(
+  type: ManifestFieldType,
+  value: unknown
+): string | null {
+  const raw = typeof value === 'string' ? value.trim() : value === undefined || value === null ? '' : String(value).trim();
+  if (!raw) return null;
+
+  if (type === 'email') {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) {
+      return 'Check email format (for example, name@example.com).';
+    }
+    return null;
+  }
+
+  if (type === 'url') {
+    if (!/^https?:\/\//i.test(raw)) {
+      return 'URL should start with https:// or http:// (for example, https://example.com).';
+    }
+    try {
+      const parsed = new URL(raw);
+      if (!parsed.hostname) {
+        return 'Check URL format (for example, https://example.com).';
+      }
+      return null;
+    } catch {
+      return 'Check URL format (for example, https://example.com).';
+    }
+  }
+
+  if (type === 'tel') {
+    const digits = raw.replace(/\D/g, '');
+    if (digits.length < 5 || !/^[+()\d\s.-]+$/.test(raw)) {
+      return 'Check phone number format (for example, +353 1 234 5678).';
+    }
+    return null;
+  }
+
+  return null;
+}
+
+export interface GroupedValidationError {
+  field: string;
+  messages: string[];
+}
+
+function normalizeErrorFieldGroup(rawField: string): string {
+  const clean = rawField.trim();
+  if (!clean) return 'General';
+
+  // e.g. fields[details.quote.email].type -> details.quote.email
+  const fieldsBracket = clean.match(/^fields\[([^\]]+)\](?:\.[A-Za-z0-9_]+)?$/);
+  if (fieldsBracket) {
+    return fieldsBracket[1];
+  }
+
+  // e.g. lists[details.ticker.items].itemFields[0].type -> details.ticker.items
+  const listsBracket = clean.match(/^lists\[([^\]]+)\](?:\..+)?$/);
+  if (listsBracket) {
+    return listsBracket[1];
+  }
+
+  // e.g. groups[hero].label -> groups[hero]
+  const groupsBracket = clean.match(/^groups\[([^\]]+)\](?:\.[A-Za-z0-9_]+)?$/);
+  if (groupsBracket) {
+    return `groups.${groupsBracket[1]}`;
+  }
+
+  return clean;
+}
+
+/**
+ * Groups manifest/template validation error strings by field name for readable display.
+ */
+export function groupValidationErrorsByField(errors: string[]): GroupedValidationError[] {
+  const cleanErrors = (errors || []).map((e) => (typeof e === 'string' ? e.trim() : '')).filter(Boolean);
+  if (cleanErrors.length === 0) return [];
+
+  const map = new Map<string, string[]>();
+
+  cleanErrors.forEach((err) => {
+    const fieldPrefixMatch = err.match(/^Field\s+"([^"]+)":\s*(.+)$/);
+    let fieldKey = 'General';
+    let message = err;
+
+    if (fieldPrefixMatch) {
+      fieldKey = normalizeErrorFieldGroup(fieldPrefixMatch[1]);
+      message = fieldPrefixMatch[2].trim();
+    }
+
+    const existing = map.get(fieldKey) || [];
+    if (!existing.includes(message)) {
+      existing.push(message);
+    }
+    map.set(fieldKey, existing);
+  });
+
+  return Array.from(map.entries()).map(([field, messages]) => ({
+    field,
+    messages,
+  }));
+}
+
+

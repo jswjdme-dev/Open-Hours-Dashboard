@@ -153,8 +153,16 @@ export const renderExplainerSvgIcon = (iconKey: ExplainerIconKey, size = 32, col
 const HandDrawnConnectorArrow: React.FC<{ isVertical?: boolean }> = ({ isVertical = false }) => {
   if (isVertical) {
     return (
-      <div className="flex justify-center items-center py-1 md:hidden" aria-hidden="true">
-        <svg width="24" height="28" viewBox="0 0 24 28" fill="none" stroke="#94A3B8" strokeWidth="2" strokeLinecap="round">
+      <div className="flex md:hidden justify-center items-center py-0.5" aria-hidden="true">
+        <svg
+          width="24"
+          height="28"
+          viewBox="0 0 24 28"
+          fill="none"
+          stroke="var(--oh-explainer-arrow-stroke)"
+          strokeWidth="2"
+          strokeLinecap="round"
+        >
           <path d="M12 2c0.5 8-1 14 0 22" strokeDasharray="24" className="explainer-arrow-path" />
           <path d="M7 19l5 5 5-5" strokeDasharray="14" className="explainer-arrow-path" />
         </svg>
@@ -163,8 +171,16 @@ const HandDrawnConnectorArrow: React.FC<{ isVertical?: boolean }> = ({ isVertica
   }
 
   return (
-    <div className="hidden md:flex items-center justify-center px-1 shrink-0 self-center" aria-hidden="true">
-      <svg width="34" height="20" viewBox="0 0 34 20" fill="none" stroke="#94A3B8" strokeWidth="2" strokeLinecap="round">
+    <div className="hidden lg:flex items-center justify-center px-0.5 shrink-0 self-center" aria-hidden="true">
+      <svg
+        width="34"
+        height="20"
+        viewBox="0 0 34 20"
+        fill="none"
+        stroke="var(--oh-explainer-arrow-stroke)"
+        strokeWidth="2"
+        strokeLinecap="round"
+      >
         <path d="M2 10c8-1.5 16 1.5 28 0" strokeDasharray="30" className="explainer-arrow-path" />
         <path d="M23 4l7 6-7 6" strokeDasharray="18" className="explainer-arrow-path" />
       </svg>
@@ -209,13 +225,13 @@ export const BoardExplainer: React.FC<BoardExplainerProps> = ({
   };
 
   const rawSteps = steps || config?.steps || [];
-  const safeSteps = Array.isArray(rawSteps) && rawSteps.length > 0 ? rawSteps.slice(0, 5) : [];
+  const safeSteps = Array.isArray(rawSteps) && rawSteps.length > 0 ? rawSteps : [];
   const activeDescription = description || config?.description;
 
   return (
     <div
       key={playKey}
-      className={`bg-[#FAFAF9] rounded-[24px] p-5 sm:p-7 border border-[#E7E5E4] shadow-xs ${className}`}
+      className={`oh-explainer-board rounded-[24px] p-4 sm:p-6 lg:p-7 border shadow-xs ${className}`}
     >
       <style>{`
         @keyframes strokeDrawIn {
@@ -249,10 +265,19 @@ export const BoardExplainer: React.FC<BoardExplainerProps> = ({
       `}</style>
 
       {/* Header with Replay Link */}
-      <div className="flex items-center justify-between gap-3 mb-5 pb-3 border-b border-[#E7E5E4]/80">
-        <div className="flex items-center gap-2">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#D92D50] inline-block" />
-          <span className="text-[11px] font-bold uppercase tracking-wider text-[#78716C]">
+      <div
+        className="flex items-center justify-between gap-3 mb-5 pb-3 border-b"
+        style={{ borderColor: 'var(--oh-explainer-board-border)' }}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <span
+            className="w-2.5 h-2.5 rounded-full inline-block shrink-0"
+            style={{ backgroundColor: 'var(--oh-explainer-dot)' }}
+          />
+          <span
+            className="oh-explainer-label font-bold uppercase tracking-wider"
+            style={{ color: 'var(--oh-explainer-text-muted)' }}
+          >
             Visual Explainer
           </span>
         </div>
@@ -260,7 +285,8 @@ export const BoardExplainer: React.FC<BoardExplainerProps> = ({
           <button
             type="button"
             onClick={handleReplay}
-            className="text-[11.5px] font-semibold text-[#57534E] hover:text-[#111111] transition-colors flex items-center gap-1.5 cursor-pointer px-2.5 py-1 rounded-lg hover:bg-black/5"
+            className="oh-explainer-replay font-semibold transition-colors flex items-center gap-1.5 cursor-pointer px-2.5 py-1 rounded-lg shrink-0"
+            style={{ color: 'var(--oh-explainer-text-secondary)' }}
             title="Replay drawing sequence"
           >
             <RotateCcw size={12} />
@@ -269,9 +295,9 @@ export const BoardExplainer: React.FC<BoardExplainerProps> = ({
         )}
       </div>
 
-      {/* Interactive Light Board Canvas with Steps */}
+      {/* Interactive Responsive Board Canvas with Steps */}
       <div className="relative">
-        <div className="flex flex-col md:flex-row items-stretch justify-between gap-3 md:gap-2">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:flex lg:flex-row lg:items-stretch lg:justify-between gap-2.5 md:gap-4 lg:gap-1.5">
           {safeSteps.map((step, idx) => {
             const stepDelaySec = reducedMotion ? 0 : idx * 0.45;
             const isLast = idx === safeSteps.length - 1;
@@ -281,31 +307,49 @@ export const BoardExplainer: React.FC<BoardExplainerProps> = ({
             return (
               <React.Fragment key={step.id || `step_${idx}`}>
                 <div
-                  className="explainer-step-card flex-1 bg-white rounded-[18px] p-4 border border-[#E7E5E4] shadow-[0_2px_8px_rgba(0,0,0,0.03)] flex flex-col relative"
+                  className="explainer-step-card oh-explainer-card lg:flex-1 min-w-0 rounded-[18px] p-4 border shadow-[0_2px_8px_rgba(0,0,0,0.03)] flex flex-col relative"
                   style={{ animationDelay: `${stepDelaySec}s` }}
                 >
-                  {/* Step Number Badge */}
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="w-6 h-6 rounded-full bg-[#1C1917] text-white font-bold text-xs flex items-center justify-center font-mono shadow-2xs">
+                  {/* Step Number Badge & Sketch Icon */}
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <span
+                      className="w-6 h-6 rounded-full font-bold text-xs flex items-center justify-center font-mono shadow-2xs shrink-0"
+                      style={{
+                        backgroundColor: 'var(--oh-explainer-badge-bg)',
+                        color: 'var(--oh-explainer-badge-text)',
+                      }}
+                    >
                       {idx + 1}
                     </span>
-                    <div className="p-2 rounded-xl bg-[#F5F5F4] text-[#1C1917]">
-                      {renderExplainerSvgIcon(step.iconKey, 24, '#1C1917')}
+                    <div
+                      className="p-2 rounded-xl shrink-0"
+                      style={{
+                        backgroundColor: 'var(--oh-explainer-icon-bg)',
+                        color: 'var(--oh-explainer-icon-stroke)',
+                      }}
+                    >
+                      {renderExplainerSvgIcon(step.iconKey, 24, 'currentColor')}
                     </div>
                   </div>
 
-                  {/* Title & Caption (Always real text, never rasterized) */}
-                  <div className="space-y-1 mt-auto">
-                    <h4 className="text-xs font-bold text-[#1C1917] leading-snug line-clamp-2">
+                  {/* Title & Caption (Always real wrapped text, zero truncation) */}
+                  <div className="space-y-1.5 mt-1 min-w-0">
+                    <h4
+                      className="oh-explainer-step-title font-bold leading-snug break-words"
+                      style={{ color: 'var(--oh-explainer-text-primary)' }}
+                    >
                       {substitutedTitle}
                     </h4>
-                    <p className="text-[11.5px] text-[#78716C] leading-relaxed line-clamp-3">
+                    <p
+                      className="oh-explainer-step-caption leading-relaxed break-words"
+                      style={{ color: 'var(--oh-explainer-text-muted)' }}
+                    >
                       {substitutedCaption}
                     </p>
                   </div>
                 </div>
 
-                {/* Connecting Arrow */}
+                {/* Connecting Arrow (Horizontal at >=1024px, Vertical at <768px) */}
                 {!isLast && (
                   <>
                     <HandDrawnConnectorArrow />
@@ -320,19 +364,31 @@ export const BoardExplainer: React.FC<BoardExplainerProps> = ({
 
       {/* Structured Description Block */}
       {activeDescription && (
-        <div className="mt-6 pt-5 border-t border-[#E7E5E4] space-y-3">
+        <div
+          className="mt-6 pt-5 border-t space-y-3 min-w-0"
+          style={{ borderColor: 'var(--oh-explainer-board-border)' }}
+        >
           {activeDescription.heading && (
-            <h5 className="text-xs font-bold uppercase tracking-wider text-[#1C1917]">
+            <h5
+              className="oh-explainer-desc-heading font-bold uppercase tracking-wider break-words"
+              style={{ color: 'var(--oh-explainer-text-primary)' }}
+            >
               {substituteExplainerTokens(activeDescription.heading, tokens)}
             </h5>
           )}
 
           {Array.isArray(activeDescription.bullets) && activeDescription.bullets.length > 0 && (
-            <ul className="space-y-2 text-xs text-[#57534E]">
-              {activeDescription.bullets.slice(0, 5).map((b, bIdx) => (
-                <li key={bIdx} className="flex items-start gap-2.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-[#D92D50] shrink-0 mt-1.5" />
-                  <span className="leading-relaxed">
+            <ul
+              className="oh-explainer-desc-bullets space-y-2.5 min-w-0"
+              style={{ color: 'var(--oh-explainer-text-secondary)' }}
+            >
+              {activeDescription.bullets.map((b, bIdx) => (
+                <li key={bIdx} className="flex items-start gap-2.5 min-w-0">
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0 mt-2"
+                    style={{ backgroundColor: 'var(--oh-explainer-dot)' }}
+                  />
+                  <span className="leading-relaxed min-w-0 break-words">
                     {substituteExplainerTokens(b, tokens)}
                   </span>
                 </li>
@@ -341,7 +397,13 @@ export const BoardExplainer: React.FC<BoardExplainerProps> = ({
           )}
 
           {activeDescription.footnote && (
-            <p className="text-[11px] text-[#A8A29E] italic pt-1 border-t border-[#E7E5E4]/60">
+            <p
+              className="oh-explainer-desc-footnote italic pt-2 border-t break-words"
+              style={{
+                color: 'var(--oh-explainer-text-footnote)',
+                borderColor: 'var(--oh-explainer-board-border)',
+              }}
+            >
               {substituteExplainerTokens(activeDescription.footnote, tokens)}
             </p>
           )}

@@ -24,7 +24,13 @@ import {
   PortalFeatureKey,
   PortalTabKey,
   Client,
+  PortalWelcomeStepKey,
+  PortalWelcomeFlowConfig,
 } from '../../types/index.ts';
+import {
+  DEFAULT_PORTAL_WELCOME_FLOW_CONFIG,
+  mergePortalWelcomeFlowConfig,
+} from '../../config/portalWelcomeFlow.ts';
 import {
   getPortalExperienceConfig,
   updatePortalExperienceConfig,
@@ -311,6 +317,53 @@ export const PortalExperienceManager: React.FC = () => {
     }
   };
 
+  // Welcome flow settings helpers
+  const WELCOME_STEP_META: Record<PortalWelcomeStepKey, { label: string; hint?: string }> = {
+    learn: { label: 'Step 1 — Learns how your business works' },
+    unified: { label: 'Step 2 — Everything in one place' },
+    deliver: { label: 'Step 3 — Build and deliver' },
+    ready: { label: 'Step 4 — Portal is ready' },
+    aboard: {
+      label: 'Step 5 — Welcome aboard',
+      hint: 'Supports {firstName} in headline and {amount} in referral subline.',
+    },
+  };
+
+  const getWelcomeFlow = (): PortalWelcomeFlowConfig =>
+    mergePortalWelcomeFlowConfig(config?.welcomeFlow || DEFAULT_PORTAL_WELCOME_FLOW_CONFIG);
+
+  const updateWelcomeFlowState = (updater: (prev: PortalWelcomeFlowConfig) => PortalWelcomeFlowConfig) => {
+    if (!config) return;
+    const nextWelcomeFlow = updater(getWelcomeFlow());
+    setConfig({ ...config, welcomeFlow: nextWelcomeFlow });
+  };
+
+  const handleSaveWelcomeFlow = async () => {
+    if (!config) return;
+    setSaving(true);
+    try {
+      const updated = await updatePortalExperienceConfig({
+        ...config,
+        welcomeFlow: getWelcomeFlow(),
+      });
+      setConfig(updated);
+      showFeedback('Welcome flow settings saved.');
+    } catch (err: any) {
+      showFeedback(err?.message || 'Failed to save welcome flow settings.', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResetWelcomeFlowDefaults = () => {
+    if (!config) return;
+    setConfig({
+      ...config,
+      welcomeFlow: mergePortalWelcomeFlowConfig(DEFAULT_PORTAL_WELCOME_FLOW_CONFIG),
+    });
+    showFeedback('Welcome flow reset to defaults (click Save Welcome Flow to apply).');
+  };
+
   // Milestone checklist methods
   const handleWelcomeOfferTitleChange = (val: string) => {
     if (!config) return;
@@ -473,6 +526,190 @@ export const PortalExperienceManager: React.FC = () => {
       {/* ========================================================================= */}
       {activeSection === 'defaults_presets' && (
         <div className="space-y-6">
+          {/* Welcome Flow Settings Card */}
+          {config && (() => {
+            const wf = getWelcomeFlow();
+            return (
+              <div
+                id="welcome-flow-settings-card"
+                className="bg-white rounded-[24px] p-6 border border-black/5 shadow-xs space-y-5"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-black/5">
+                  <div>
+                    <span className="inline-block px-3 py-1 bg-black text-white text-[11px] font-bold rounded-full mb-2">
+                      First-Visit Experience
+                    </span>
+                    <h3 className="text-base font-bold text-[#111111]">
+                      Welcome flow
+                    </h3>
+                    <p className="text-xs text-[#6B6B6B] mt-0.5">
+                      Control the 5-step onboarding screens shown the first time a client opens their portal.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <label className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-[#FAFAFA] border border-black/10 cursor-pointer">
+                      <span className="text-xs font-bold text-[#111111]">
+                        {wf.enabled ? 'Enabled' : 'Disabled'}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={wf.enabled}
+                        onChange={(e) =>
+                          updateWelcomeFlowState((prev) => ({
+                            ...prev,
+                            enabled: e.target.checked,
+                          }))
+                        }
+                        aria-label="Enable client portal welcome flow"
+                        className="sr-only peer"
+                      />
+                      <div className="relative w-9 h-5 bg-gray-300 rounded-full peer peer-checked:bg-[#111111] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={handleResetWelcomeFlowDefaults}
+                      className="px-3.5 py-2 rounded-full bg-white border border-black/15 text-[#111111] text-xs font-bold hover:bg-black/5 transition-all cursor-pointer inline-flex items-center gap-1.5"
+                    >
+                      <RotateCcw size={13} />
+                      <span>Reset Defaults</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleSaveWelcomeFlow}
+                      disabled={saving}
+                      className="px-4 py-2 rounded-full bg-[#111111] hover:bg-black text-white text-xs font-bold transition-all shadow-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <Save size={13} />
+                      <span>{saving ? 'Saving...' : 'Save Welcome Flow'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Per-step toggles & editable headline/subline */}
+                <div className={`space-y-3 ${!wf.enabled ? 'opacity-60' : ''}`}>
+                  {wf.steps.map((step) => {
+                    const meta = WELCOME_STEP_META[step.key];
+                    return (
+                      <div
+                        key={step.key}
+                        className="p-4 rounded-2xl border border-black/10 bg-[#FAFAFA] space-y-3"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div>
+                            <div className="text-xs font-bold text-[#111111]">
+                              {meta.label}
+                            </div>
+                            {meta.hint && (
+                              <div className="text-[11px] text-[#6B6B6B] mt-0.5">
+                                {meta.hint}
+                              </div>
+                            )}
+                          </div>
+
+                          <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                            <input
+                              type="checkbox"
+                              checked={step.enabled}
+                              onChange={(e) =>
+                                updateWelcomeFlowState((prev) => ({
+                                  ...prev,
+                                  steps: prev.steps.map((s) =>
+                                    s.key === step.key ? { ...s, enabled: e.target.checked } : s
+                                  ),
+                                }))
+                              }
+                              aria-label={`Toggle ${meta.label}`}
+                              className="sr-only peer"
+                            />
+                            <div className="w-9 h-5 bg-gray-300 rounded-full peer peer-checked:bg-[#111111] after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-full" />
+                          </label>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#6B6B6B] mb-1">
+                              Headline
+                            </label>
+                            <input
+                              type="text"
+                              value={step.headline}
+                              onChange={(e) =>
+                                updateWelcomeFlowState((prev) => ({
+                                  ...prev,
+                                  steps: prev.steps.map((s) =>
+                                    s.key === step.key ? { ...s, headline: e.target.value } : s
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 text-xs bg-white border border-black/10 rounded-xl focus:outline-none focus:border-[var(--accent)]"
+                            />
+                          </div>
+
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#6B6B6B] mb-1">
+                              Subline
+                            </label>
+                            <input
+                              type="text"
+                              value={step.subline}
+                              onChange={(e) =>
+                                updateWelcomeFlowState((prev) => ({
+                                  ...prev,
+                                  steps: prev.steps.map((s) =>
+                                    s.key === step.key ? { ...s, subline: e.target.value } : s
+                                  ),
+                                }))
+                              }
+                              className="w-full px-3 py-2 text-xs bg-white border border-black/10 rounded-xl focus:outline-none focus:border-[var(--accent)]"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#6B6B6B] mb-1">
+                        Step 4 Privacy Reassurance Line
+                      </label>
+                      <input
+                        type="text"
+                        value={wf.reassuranceText}
+                        onChange={(e) =>
+                          updateWelcomeFlowState((prev) => ({
+                            ...prev,
+                            reassuranceText: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-xs bg-[#FAFAFA] border border-black/10 rounded-xl focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold text-[#6B6B6B] mb-1">
+                        Support Contact Email
+                      </label>
+                      <input
+                        type="email"
+                        value={wf.supportEmail}
+                        onChange={(e) =>
+                          updateWelcomeFlowState((prev) => ({
+                            ...prev,
+                            supportEmail: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-xs bg-[#FAFAFA] border border-black/10 rounded-xl focus:outline-none focus:border-[var(--accent)]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Presets Header Card */}
           <div className="bg-white rounded-[24px] p-6 border border-black/5 shadow-xs space-y-5">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
