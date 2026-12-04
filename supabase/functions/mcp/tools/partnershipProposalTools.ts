@@ -5,8 +5,8 @@ import type {
   Payment,
   TeamMemberProfile,
   TimeEntry,
-} from '../../../../src/types/index.ts';
-import { computePartnerEarnings } from '../../../../src/lib/partners.ts';
+} from '../_shared/types.ts';
+import { computePartnerEarnings } from '../_shared/partners.ts';
 import type { McpToolDefinition } from '../types.ts';
 import {
   ADMIN_AM_ROLES,
