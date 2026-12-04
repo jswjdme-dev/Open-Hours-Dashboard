@@ -62,7 +62,7 @@ export const OAuthConsentPage: React.FC = () => {
   }, []);
 
   const scopes = useMemo(
-    () => (request?.scope || '').split(/\\s+/).filter(Boolean),
+    () => (request?.scope || '').split(/\s+/).filter(Boolean),
     [request?.scope]
   );
 
