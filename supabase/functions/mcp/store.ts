@@ -1031,7 +1031,10 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
     },
 
     async revokeWebsitePreviewLink(previewId: string): Promise<void> {
-      const { error } = await userClient.rpc('revoke_website_preview', { p_preview_id: previewId });
+      const { error } = await userClient
+        .from('website_previews')
+        .update({ revoked_at: new Date().toISOString() })
+        .eq('id', previewId);
       if (error) throw new Error(error.message);
     },
 
