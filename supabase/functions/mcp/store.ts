@@ -583,6 +583,93 @@ export const WORKSPACE_COLLECTION_MAP: Record<string, CollectionTableMeta> = {
       data: r,
     }),
   },
+
+for (const [collection, meta] of Object.entries(WORKSPACE_COLLECTION_MAP)) {
+  if (collection !== 'suppression') meta.table = 'mcp_workspace_records';
+}
+
+export interface WorkspaceStorageRows {
+  workspaceRow: Record<string, any>;
+  privateRows: Record<string, any>[];
+}
+
+const WORKSPACE_PRIVATE_KEYS: Record<string, Record<string, string[]>> = {
+  clients: {
+    finance: ['monthlyFeeEUR', 'setupFeeEUR', 'monthlyRetainer', 'claimedPrice', 'setupFee', 'price'],
+    contact: ['email', 'phone', 'portalUserEmail', 'ownerName', 'ownerRole'],
+  },
+  partners: {
+    finance: ['feesOwed', 'feesPaid', 'referralTerms', 'dealTerms', 'dealHistory'],
+    contact: ['email', 'contactChannels', 'notes', 'owner'],
+  },
+  leads: {
+    contact: ['channels', 'ownerName', 'ownerRole'],
+  },
+  teamMembers: {
+    contact: ['email'],
+    cost: ['costRatePerHour', 'costCurrency'],
+  },
+  payments: { finance: ['*'] },
+  invoices: { finance: ['*'] },
+  referralCredits: { finance: ['*'] },
+  referralLedger: { finance: ['*'] },
+};
+
+export function toWorkspaceStorageRows(collection: string, record: any): WorkspaceStorageRows {
+  if (collection === 'suppression') {
+    return { workspaceRow: WORKSPACE_COLLECTION_MAP.suppression.toColumns(record), privateRows: [] };
+  }
+  if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id) {
+    throw new Error(`Invalid ${collection} workspace record: a string id is required.`);
+  }
+
+  const clean: Record<string, any> = { ...record };
+  const privateRows: Record<string, any>[] = [];
+  const privateMap = WORKSPACE_PRIVATE_KEYS[collection] || {};
+
+  for (const [sensitivity, keys] of Object.entries(privateMap)) {
+    let privateData: Record<string, any> = {};
+    if (keys.includes('*')) {
+      privateData = { ...clean };
+      for (const key of Object.keys(clean)) if (key !== 'id') delete clean[key];
+    } else {
+      for (const key of keys) {
+        if (Object.prototype.hasOwnProperty.call(clean, key)) {
+          privateData[key] = clean[key];
+          delete clean[key];
+        }
+      }
+    }
+    if (Object.keys(privateData).length > 0) {
+      privateRows.push({
+        id: `${collection}:${record.id}:${sensitivity}`,
+        collection,
+        record_id: record.id,
+        sensitivity,
+        data: privateData,
+      });
+    }
+  }
+
+  const workspaceRow = {
+    id: `${collection}:${record.id}`,
+    collection,
+    record_id: record.id,
+    data: clean,
+  };
+  return { workspaceRow, privateRows };
+}
+
+export function hydrateWorkspaceStorageRow(row: any, privateRows: any[] = []): any {
+  const hydrated = { ...(row?.data || {}) };
+  for (const privateRow of privateRows) {
+    if (privateRow.collection === row.collection && privateRow.record_id === row.record_id && privateRow.data) {
+      Object.assign(hydrated, privateRow.data);
+    }
+  }
+  return hydrated;
+}
+
 };
 
 export function hydrateRowFromDb(collection: string, row: any): any {
@@ -613,17 +700,46 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
     async listCollection(collection: string): Promise<any[]> {
       const meta = WORKSPACE_COLLECTION_MAP[collection];
       if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
-      const { data, error } = await userClient.from(meta.table).select('*');
+      if (collection === 'suppression') {
+        const { data, error } = await userClient.from('suppression_list').select('*');
+        if (error) throw new Error(`Failed to load ${collection}: ${error.message}`);
+        return (data || []).map((row: any) => hydrateRowFromDb(collection, row));
+      }
+
+      const { data, error } = await userClient
+        .from('mcp_workspace_records')
+        .select('id,collection,record_id,data')
+        .eq('collection', collection);
       if (error) throw new Error(`Failed to load ${collection}: ${error.message}`);
-      return (data || []).map((row: any) => hydrateRowFromDb(collection, row));
+
+      const { data: privateData, error: privateError } = await userClient
+        .from('mcp_workspace_private_records')
+        .select('collection,record_id,sensitivity,data')
+        .eq('collection', collection);
+      if (privateError) throw new Error(`Failed to load restricted ${collection} fields: ${privateError.message}`);
+
+      return (data || []).map((row: any) =>
+        hydrateWorkspaceStorageRow(
+          row,
+          (privateData || []).filter((item: any) => item.record_id === row.record_id)
+        )
+      );
     },
 
     async upsertRecord(collection: string, record: any): Promise<any> {
       const meta = WORKSPACE_COLLECTION_MAP[collection];
       if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
-      const row = meta.toColumns(record);
-      const { error } = await userClient.from(meta.table).upsert(row, { onConflict: 'id' });
+      const { workspaceRow, privateRows } = toWorkspaceStorageRows(collection, record);
+      const table = collection === 'suppression' ? 'suppression_list' : 'mcp_workspace_records';
+      const conflict = collection === 'suppression' ? 'id' : 'collection,record_id';
+      const { error } = await userClient.from(table).upsert(workspaceRow, { onConflict: conflict });
       if (error) throw new Error(`Failed to save ${collection} record: ${error.message}`);
+      if (privateRows.length > 0) {
+        const { error: privateError } = await userClient
+          .from('mcp_workspace_private_records')
+          .upsert(privateRows, { onConflict: 'collection,record_id,sensitivity' });
+        if (privateError) throw new Error(`Failed to save restricted ${collection} fields: ${privateError.message}`);
+      }
       return record;
     },
 
@@ -631,9 +747,19 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
       const meta = WORKSPACE_COLLECTION_MAP[collection];
       if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
       if (records.length === 0) return [];
-      const rows = records.map((r) => meta.toColumns(r));
-      const { error } = await userClient.from(meta.table).upsert(rows, { onConflict: 'id' });
+      const rows = records.map((r) => toWorkspaceStorageRows(collection, r));
+      const table = collection === 'suppression' ? 'suppression_list' : 'mcp_workspace_records';
+      const workspaceRows = rows.map((row) => row.workspaceRow);
+      const conflict = collection === 'suppression' ? 'id' : 'collection,record_id';
+      const { error } = await userClient.from(table).upsert(workspaceRows, { onConflict: conflict });
       if (error) throw new Error(`Failed to save ${collection} batch: ${error.message}`);
+      const privateRows = rows.flatMap((row) => row.privateRows);
+      if (privateRows.length > 0) {
+        const { error: privateError } = await userClient
+          .from('mcp_workspace_private_records')
+          .upsert(privateRows, { onConflict: 'collection,record_id,sensitivity' });
+        if (privateError) throw new Error(`Failed to save restricted ${collection} batch: ${privateError.message}`);
+      }
       return records;
     },
 
@@ -884,10 +1010,11 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
     // Existing Supabase Website Previews & Campaigns RPC wrappers
     async createWebsitePreviewLink(input: any): Promise<any> {
       const { data, error } = await userClient.rpc('create_website_preview', {
+        p_config: input.config ?? input.payload ?? {},
         p_template_key: input.templateKey,
-        p_payload: input.payload,
         p_label: input.label,
         p_days: input.days,
+        ...(input.slug ? { p_slug: input.slug } : {}),
       });
       if (error) throw new Error(error.message);
       return data;
@@ -904,10 +1031,7 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
     },
 
     async revokeWebsitePreviewLink(previewId: string): Promise<void> {
-      const { error } = await userClient
-        .from('website_previews')
-        .update({ revoked_at: new Date().toISOString() })
-        .eq('id', previewId);
+      const { error } = await userClient.rpc('revoke_website_preview', { p_preview_id: previewId });
       if (error) throw new Error(error.message);
     },
 
