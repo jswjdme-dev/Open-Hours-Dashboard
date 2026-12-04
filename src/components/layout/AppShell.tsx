@@ -9,7 +9,7 @@ import {
   markNotificationRead,
   markAllNotificationsRead,
   getUnreadNotificationCount,
-  exportAllDataJson,
+  exportWorkspaceBackupJson,
 } from '../../data/repo.ts';
 import { Trash2, CheckCircle2, Bell, LogIn, Search, Menu, LogOut, User as UserIcon, AlertTriangle, Download } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -77,7 +77,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   const handleDownloadBackupBeforeSignOut = () => {
     try {
-      const jsonStr = exportAllDataJson();
+      const jsonStr = exportWorkspaceBackupJson();
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
@@ -418,14 +418,14 @@ export const AppShell: React.FC<AppShellProps> = ({
                   Download a backup before signing out
                 </h2>
                 <p id="sign-out-description" className="mt-1.5 text-[12.5px] leading-relaxed text-[#667085]">
-                  This workspace currently stores its main business data in this browser. Signing out clears that local data. Download a JSON backup first so you can restore it later.
+                  This workspace currently stores its main business data in this browser. Signing out clears that local data. Download a JSON backup first so you can restore workspace records later. Local sign-in password hashes are excluded for security.
                 </p>
               </div>
             </div>
 
             <div className="rounded-[12px] bg-[#F8FAFC] border border-[#E5E7EB] p-3.5">
               <p className="text-[11.5px] leading-relaxed text-[#475467]">
-                The backup may contain client, lead, payment, and other business information. Store the downloaded file somewhere private and secure. Wait for the browser download to finish before continuing.
+                The backup may contain client, lead, payment, and other confidential business information. Store it somewhere private and secure. Local sign-in password hashes are not included. Wait for the browser download to finish before continuing.
               </p>
             </div>
 
