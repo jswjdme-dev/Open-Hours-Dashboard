@@ -1,4 +1,4 @@
-import type { Role } from '../../../../src/types/index.ts';
+import type { Role } from '../_shared/types.ts';
 
 export const INTERNAL_ROLES: Role[] = ['Admin', 'Account Manager', 'Developer', 'Ads Manager'];
 export const ADMIN_AM_ROLES: Role[] = ['Admin', 'Account Manager'];
