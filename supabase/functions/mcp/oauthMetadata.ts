@@ -19,20 +19,12 @@ export function getPublicOrigin(req: Request, config?: OAuthProtectedResourceCon
 export function getResourceMetadataUrl(req: Request, config?: OAuthProtectedResourceConfig): string {
   const origin = getPublicOrigin(req, config);
   // Standard Supabase Edge Function path preserves /functions/v1/mcp if hosted there
-  const url = new URL(req.url);
-  if (url.pathname.includes('/functions/v1/mcp')) {
-    return `${origin}/functions/v1/mcp/.well-known/oauth-protected-resource`;
-  }
-  return `${origin}/.well-known/oauth-protected-resource`;
+  return `${origin}/functions/v1/mcp/.well-known/oauth-protected-resource`;
 }
 
 export function getMcpResourceEndpoint(req: Request, config?: OAuthProtectedResourceConfig): string {
   const origin = getPublicOrigin(req, config);
-  const url = new URL(req.url);
-  if (url.pathname.includes('/functions/v1/mcp')) {
-    return `${origin}/functions/v1/mcp`;
-  }
-  return `${origin}/mcp`;
+  return `${origin}/functions/v1/mcp`;
 }
 
 export function isOAuthMetadataRequest(pathname: string): boolean {
