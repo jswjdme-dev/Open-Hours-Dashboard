@@ -638,6 +638,9 @@ export default function App() {
     new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').has('authorization_id');
 
   if (isOAuthConsentRoute) {
+    if (!isSupabaseAuth || !profile) {
+      return <SignInPage authError={authError} />;
+    }
     return <OAuthConsentPage />;
   }
 
