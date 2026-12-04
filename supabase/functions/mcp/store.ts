@@ -6,7 +6,7 @@ import type {
   McpActor,
   McpBackendStore,
 } from './types.ts';
-import { deriveWebsiteCampaignStatus } from '../../../src/lib/websiteCampaign.ts';
+import { deriveWebsiteCampaignStatus } from './_shared/websiteCampaign.ts';
 
 /**
  * Shared table/row serialization mapping between TypeScript domain objects (PersistedState)
