@@ -9,8 +9,9 @@ import {
   markNotificationRead,
   markAllNotificationsRead,
   getUnreadNotificationCount,
+  exportAllDataJson,
 } from '../../data/repo.ts';
-import { Trash2, CheckCircle2, Bell, LogIn, Search, Menu, LogOut, User as UserIcon } from 'lucide-react';
+import { Trash2, CheckCircle2, Bell, LogIn, Search, Menu, LogOut, User as UserIcon, AlertTriangle, Download } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { normalizeRole } from '../../config/navigation.ts';
 
@@ -45,6 +46,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [hasDemo, setHasDemo] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [signOutModalOpen, setSignOutModalOpen] = useState(false);
+  const [signOutBackupReady, setSignOutBackupReady] = useState(false);
+  const [signOutBackupError, setSignOutBackupError] = useState<string | null>(null);
 
   // Sidebar responsive & collapse state
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -62,6 +66,40 @@ export const AppShell: React.FC<AppShellProps> = ({
     ]);
     setNotifications(list);
     setUnreadCount(count);
+  };
+
+  const openSignOutConfirmation = () => {
+    setUserMenuOpen(false);
+    setSignOutBackupReady(false);
+    setSignOutBackupError(null);
+    setSignOutModalOpen(true);
+  };
+
+  const handleDownloadBackupBeforeSignOut = () => {
+    try {
+      const jsonStr = exportAllDataJson();
+      const blob = new Blob([jsonStr], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `open-hours-console-backup-${new Date().toISOString().split('T')[0]}.json`;
+      anchor.style.display = 'none';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setSignOutBackupReady(true);
+      setSignOutBackupError(null);
+    } catch (err) {
+      setSignOutBackupReady(false);
+      setSignOutBackupError(err instanceof Error ? err.message : 'Unable to generate the backup file.');
+    }
+  };
+
+  const handleConfirmedSignOut = async () => {
+    if (!signOutBackupReady) return;
+    setSignOutModalOpen(false);
+    await signOut();
   };
 
   useEffect(() => {
@@ -166,7 +204,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {/* Always Visible Sign Out Pill Button */}
             <button
               type="button"
-              onClick={() => signOut()}
+              onClick={openSignOutConfirmation}
               className="h-[36px] px-3.5 rounded-full bg-white border border-[#E5E7EB] text-[#111827] hover:bg-[#F9FAFB] text-[12.5px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer shadow-2xs"
               title="Sign out of console"
             >
@@ -298,10 +336,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      signOut();
-                    }}
+                    onClick={openSignOutConfirmation}
                     className="w-full h-9 rounded-[8px] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#DC2626] text-xs font-medium flex items-center justify-center gap-2 transition-colors cursor-pointer"
                   >
                     <LogOut size={13} />
@@ -357,6 +392,86 @@ export const AppShell: React.FC<AppShellProps> = ({
           setTimeout(() => setToastMsg(null), 4500);
         }}
       />
+
+      {/* Backup-first Sign Out Modal */}
+      {signOutModalOpen && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-[#101828]/55 px-4 py-6"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSignOutModalOpen(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sign-out-title"
+            aria-describedby="sign-out-description"
+            className="w-full max-w-[460px] rounded-[20px] bg-white border border-[#E5E7EB] shadow-2xl p-6 space-y-5"
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="w-10 h-10 rounded-full bg-amber-50 border border-amber-100 text-amber-700 flex items-center justify-center shrink-0">
+                <AlertTriangle size={19} />
+              </div>
+              <div className="min-w-0">
+                <h2 id="sign-out-title" className="text-[16px] font-semibold tracking-tight text-[#101828]">
+                  Download a backup before signing out
+                </h2>
+                <p id="sign-out-description" className="mt-1.5 text-[12.5px] leading-relaxed text-[#667085]">
+                  This workspace currently stores its main business data in this browser. Signing out clears that local data. Download a JSON backup first so you can restore it later.
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-[12px] bg-[#F8FAFC] border border-[#E5E7EB] p-3.5">
+              <p className="text-[11.5px] leading-relaxed text-[#475467]">
+                The backup may contain client, lead, payment, and other business information. Store the downloaded file somewhere private and secure. Wait for the browser download to finish before continuing.
+              </p>
+            </div>
+
+            {signOutBackupError && (
+              <p role="alert" className="text-[12px] text-[#B42318] bg-[#FEF3F2] border border-[#FECDCA] rounded-[10px] px-3 py-2.5">
+                {signOutBackupError}
+              </p>
+            )}
+
+            {signOutBackupReady && (
+              <p role="status" className="text-[12px] text-[#027A48] bg-[#ECFDF3] border border-[#ABEFC6] rounded-[10px] px-3 py-2.5">
+                Backup download started. Confirm that the JSON file has finished downloading before you sign out.
+              </p>
+            )}
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setSignOutModalOpen(false)}
+                className="h-10 px-4 rounded-full border border-[#D0D5DD] text-[#344054] hover:bg-[#F9FAFB] text-[12px] font-semibold transition-colors cursor-pointer"
+              >
+                Cancel
+              </button>
+              {!signOutBackupReady ? (
+                <button
+                  type="button"
+                  onClick={handleDownloadBackupBeforeSignOut}
+                  className="h-10 px-4 rounded-full bg-[#101828] hover:bg-black text-white text-[12px] font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Download size={14} />
+                  Download Backup
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleConfirmedSignOut}
+                  className="h-10 px-4 rounded-full bg-[#B42318] hover:bg-[#912018] text-white text-[12px] font-semibold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <LogOut size={14} />
+                  I saved it — Sign Out
+                </button>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toastMsg && (
