@@ -50,6 +50,7 @@ import { PublicApplyPage } from './pages/PublicApplyPage.tsx';
 import { PublicPreviewPage } from './pages/PublicPreviewPage.tsx';
 import { GuestPortalPage } from './pages/GuestPortalPage.tsx';
 import { SignInPage } from './components/auth/SignInPage.tsx';
+import { OAuthConsentPage } from './pages/OAuthConsentPage.tsx';
 import { NeutralLoadingScreen } from './components/auth/NeutralLoadingScreen.tsx';
 import { AppNotConfiguredPage } from './components/auth/AppNotConfiguredPage.tsx';
 import { useAuth } from './context/AuthContext.tsx';
@@ -632,6 +633,10 @@ export default function App() {
   }
 
   // 3. If there is no active session or active profile, render ONLY the full-screen centered SignInPage
+  if (pathname === '/oauth/consent') {
+    return <OAuthConsentPage />;
+  }
+
   if (!isSupabaseAuth || !profile) {
     return <SignInPage authError={authError} />;
   }
