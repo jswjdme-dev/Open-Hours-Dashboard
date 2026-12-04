@@ -14,7 +14,7 @@ site_url = "https://open-hours-dashboard.onrender.com"
 # Allow OAuth 2.1 Server (configured in Supabase Dashboard -> Authentication -> OAuth Server)
 [auth.oauth_server]
 enabled = true
-authorization_url_path = "/oauth/consent"
+authorization_url_path = "/"
 allow_dynamic_registration = true
 
 # MCP Edge Function verifies OAuth 2.1 / Supabase JWT inside the handler so it can
