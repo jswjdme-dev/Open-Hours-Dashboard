@@ -1,4 +1,4 @@
-import type { Role } from '../../../src/types/index.ts';
+import type { Role } from './_shared/types.ts';
 import type { McpActor, McpToolDefinition } from './types.ts';
 
 export function normalizeMcpRole(rawRole: string | null | undefined): Role {
