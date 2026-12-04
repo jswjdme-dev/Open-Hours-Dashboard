@@ -7,7 +7,7 @@ const denoEnv = (globalThis as any).Deno?.env;
 const handler = createMcpFetchHandler({
   supabaseUrl: denoEnv?.get('SUPABASE_URL') || '',
   supabaseAnonKey: denoEnv?.get('SUPABASE_ANON_KEY') || '',
-  publicResourceUrl: denoEnv?.get('MCP_PUBLIC_ORIGIN') || undefined,
+  publicResourceUrl: denoEnv?.get('MCP_PUBLIC_ORIGIN') || 'https://nqmnydrsjwwwhiuteuzh.supabase.co',
   allowedOriginsEnv: denoEnv?.get('ALLOWED_ORIGINS') || undefined,
 });
 
