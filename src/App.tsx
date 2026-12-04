@@ -633,7 +633,11 @@ export default function App() {
   }
 
   // 3. If there is no active session or active profile, render ONLY the full-screen centered SignInPage
-  if (pathname === '/oauth/consent') {
+  const isOAuthConsentRoute =
+    pathname === '/oauth/consent' ||
+    new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '').has('authorization_id');
+
+  if (isOAuthConsentRoute) {
     return <OAuthConsentPage />;
   }
 
