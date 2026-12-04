@@ -619,11 +619,16 @@ export function toWorkspaceStorageRows(collection: string, record: any): Workspa
   if (collection === 'suppression') {
     return { workspaceRow: WORKSPACE_COLLECTION_MAP.suppression.toColumns(record), privateRows: [] };
   }
-  if (!record || typeof record !== 'object' || typeof record.id !== 'string' || !record.id) {
+  if (!record || typeof record !== 'object') {
+    throw new Error(`Invalid ${collection} workspace record.`);
+  }
+  const indexedColumns = WORKSPACE_COLLECTION_MAP[collection].toColumns(record);
+  const resolvedId = typeof record.id === 'string' && record.id ? record.id : String(indexedColumns.id || '');
+  if (!resolvedId) {
     throw new Error(`Invalid ${collection} workspace record: a string id is required.`);
   }
 
-  const clean: Record<string, any> = { ...record };
+  const clean: Record<string, any> = { ...record, id: resolvedId };
   const privateRows: Record<string, any>[] = [];
   const privateMap = WORKSPACE_PRIVATE_KEYS[collection] || {};
 
