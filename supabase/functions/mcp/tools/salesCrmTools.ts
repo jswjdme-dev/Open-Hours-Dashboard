@@ -4,12 +4,12 @@ import type {
   Lead,
   LeadStage,
   Project,
-} from '../../../../src/types/index.ts';
+} from '../_shared/types.ts';
 import {
   calculateLeadScore,
   CLINIC_ONBOARDING_REQUESTS_TEMPLATE,
   validateStageTransition,
-} from '../../../../src/lib/logic.ts';
+} from '../_shared/logic.ts';
 import type { McpToolDefinition } from '../types.ts';
 import {
   ADMIN_AM_ROLES,
