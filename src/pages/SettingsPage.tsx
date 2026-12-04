@@ -44,11 +44,13 @@ import { PortalExperienceManager } from '../components/settings/PortalExperience
 import { ReferralProgrammeManager } from '../components/settings/ReferralProgrammeManager.tsx';
 import { PackagesSettingsManager } from '../components/settings/PackagesSettingsManager.tsx';
 import { LeadFieldsManager } from '../components/settings/LeadFieldsManager.tsx';
+import { WorkspaceSyncManager } from '../components/settings/WorkspaceSyncManager.tsx';
+import { McpGovernanceManager } from '../components/settings/McpGovernanceManager.tsx';
 import { runUnitTests } from '../lib/logic.test.ts';
 import { runSequenceAndTaskTests } from '../lib/sequenceTests.ts';
 
 interface SettingsPageProps {
-  initialSubTab?: 'suppression' | 'sequence' | 'retention' | 'tests' | 'backup' | 'suggestions' | 'application' | 'templates' | 'portal' | 'referral' | 'packages' | 'lead-fields';
+  initialSubTab?: 'suppression' | 'sequence' | 'retention' | 'tests' | 'backup' | 'suggestions' | 'application' | 'templates' | 'portal' | 'referral' | 'packages' | 'lead-fields' | 'mcp';
   currentRole: Role;
   onRoleChange: (role: Role) => void;
 }
@@ -58,7 +60,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   currentRole,
   onRoleChange,
 }) => {
-  const [subTab, setSubTab] = useState<'suppression' | 'sequence' | 'retention' | 'tests' | 'backup' | 'suggestions' | 'application' | 'templates' | 'portal' | 'referral' | 'packages' | 'lead-fields'>(
+  const [subTab, setSubTab] = useState<'suppression' | 'sequence' | 'retention' | 'tests' | 'backup' | 'suggestions' | 'application' | 'templates' | 'portal' | 'referral' | 'packages' | 'lead-fields' | 'mcp'>(
     initialSubTab
   );
 
@@ -251,6 +253,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     { id: 'application', label: 'Application page' },
     { id: 'retention', label: 'Throttle & Retention' },
     { id: 'backup', label: 'Backup & Storage' },
+    ...(normalizeRole(currentRole) === 'Admin' ? [{ id: 'mcp', label: 'MCP Server & OAuth' }] : []),
     ...(isDevMode ? [{ id: 'tests', label: 'Unit Tests & Validation' }] : []),
   ];
 
@@ -850,8 +853,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               </div>
             </div>
           )}
+
+          {/* Admin-only Workspace Migration & Sync to PostgreSQL */}
+          <WorkspaceSyncManager currentRole={currentRole} />
         </div>
       )}
+
+      {/* SUBTAB: MCP SERVER & OAUTH GOVERNANCE (Admin only) */}
+      {subTab === 'mcp' && <McpGovernanceManager currentRole={currentRole} />}
 
       {/* SUBTAB 5: UNIT TESTS & VALIDATION (Only in DEV) */}
       {subTab === 'tests' && isDevMode && (

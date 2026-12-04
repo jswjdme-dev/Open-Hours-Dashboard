@@ -1,0 +1,995 @@
+import type { SupabaseClient } from '@supabase/supabase-js';
+import type {
+  AuditLogInput,
+  ConfirmationRecord,
+  IdempotencyRecord,
+  McpActor,
+  McpBackendStore,
+} from './types.ts';
+import { deriveWebsiteCampaignStatus } from '../../../src/lib/websiteCampaign.ts';
+
+/**
+ * Shared table/row serialization mapping between TypeScript domain objects (PersistedState)
+ * and PostgreSQL workspace tables. Preserves full fidelity via indexed columns + `data jsonb`.
+ */
+export interface CollectionTableMeta {
+  table: string;
+  toColumns: (rec: any) => Record<string, any>;
+}
+
+const isoOrNull = (val: any): string | null => {
+  if (!val) return null;
+  const d = new Date(val);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+};
+
+export const WORKSPACE_COLLECTION_MAP: Record<string, CollectionTableMeta> = {
+  leads: {
+    table: 'leads',
+    toColumns: (r) => ({
+      id: r.id,
+      business_name: r.businessName || '',
+      specialty: r.specialty || 'Other',
+      country: r.country || '',
+      city: r.city || '',
+      stage: r.stage || 'New Lead',
+      source: r.source || 'Other',
+      source_partner_id: r.sourcePartnerId || null,
+      assigned_to: r.assignedTo || '',
+      score_total: Number(r.score?.total ?? 0),
+      score_band: r.score?.band || 'COLD',
+      client_id: r.clientId || null,
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  leadCustomFields: {
+    table: 'lead_custom_fields',
+    toColumns: (r) => ({
+      id: r.id,
+      field_key: r.key || r.id,
+      label: r.label || r.key || '',
+      field_type: r.type || 'text',
+      archived: Boolean(r.archived),
+      archived_at: isoOrNull(r.archivedAt),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  leadActivities: {
+    table: 'lead_activities',
+    toColumns: (r) => ({
+      id: r.id,
+      lead_id: r.leadId || '',
+      activity_type: r.type || 'note',
+      created_by: r.createdBy || 'System',
+      data: r,
+    }),
+  },
+  tasks: {
+    table: 'follow_up_tasks',
+    toColumns: (r) => ({
+      id: r.id,
+      lead_id: r.leadId || '',
+      status: r.status || 'Pending',
+      priority: r.priority || 'Normal',
+      due_date: r.dueDate || '',
+      assigned_to: r.assignedTo || null,
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  outreachChannels: {
+    table: 'outreach_channels',
+    toColumns: (r) => ({
+      id: r.id,
+      name: r.name || '',
+      active: r.active !== false,
+      is_archived: Boolean(r.isArchived),
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  channelStages: {
+    table: 'channel_stages',
+    toColumns: (r) => ({
+      id: r.id,
+      channel_id: r.channelId || '',
+      name: r.name || '',
+      stage_type: r.type || 'Open',
+      sort_order: Number(r.order ?? 0),
+      is_archived: Boolean(r.isArchived),
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  channelSequences: {
+    table: 'channel_sequences',
+    toColumns: (r) => ({
+      id: r.id,
+      channel_id: r.channelId || '',
+      stage_id: r.stageId || '',
+      version_number: Number(r.versionNumber ?? 1),
+      is_active: r.isActive !== false,
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  templates: {
+    table: 'message_templates',
+    toColumns: (r) => ({
+      id: r.id,
+      title: r.title || '',
+      channel: r.channel || 'Email',
+      version: Number(r.version ?? 1),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  sequenceVersions: {
+    table: 'sequence_versions',
+    toColumns: (r) => ({
+      id: r.id,
+      version_number: Number(r.versionNumber ?? 1),
+      name: r.name || '',
+      is_active: Boolean(r.isActive),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  outreachLogs: {
+    table: 'outreach_logs',
+    toColumns: (r) => ({
+      id: r.id,
+      lead_id: r.leadId || '',
+      channel: r.channel || 'Email',
+      status: r.status || 'Sent',
+      sent_at: isoOrNull(r.sentAt) || new Date().toISOString(),
+      sent_by: r.sentBy || 'System',
+      data: r,
+    }),
+  },
+  suppression: {
+    table: 'suppression_list',
+    toColumns: (r) => ({
+      id: r.id,
+      contact_value: r.contactValue || '',
+      type: r.type || 'email',
+      reason: r.reason || 'Other',
+      date_added: r.dateAdded || new Date().toISOString().split('T')[0],
+      added_by: r.addedBy || 'Admin',
+      notes: r.notes || null,
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+    }),
+  },
+  partners: {
+    table: 'partners',
+    toColumns: (r) => ({
+      id: r.id,
+      name: r.name || '',
+      organisation: r.organisation || '',
+      stage: r.stage || 'Identified',
+      portal_login_email: r.portalLoginEmail || null,
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  partnerActivities: {
+    table: 'partner_activities',
+    toColumns: (r) => ({
+      id: r.id,
+      partner_id: r.partnerId || '',
+      activity_type: r.type || 'note',
+      created_by: r.createdBy || 'System',
+      data: r,
+    }),
+  },
+  proposals: {
+    table: 'proposals',
+    toColumns: (r) => ({
+      id: r.id,
+      title: r.title || '',
+      lead_id: r.leadId || null,
+      partner_id: r.partnerId || null,
+      client_id: r.clientId || null,
+      status: r.status || 'Draft',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  clients: {
+    table: 'clients',
+    toColumns: (r) => ({
+      id: r.id,
+      business_name: r.businessName || '',
+      specialty: r.specialty || 'Other',
+      package: r.package || 'Regular',
+      status: r.status || 'Onboarding',
+      account_manager_id: r.accountManagerId || null,
+      source_partner_id: r.sourcePartnerId || null,
+      portal_user_email: r.portalUserEmail || null,
+      referral_code: r.referralCode || null,
+      monthly_fee_eur: Number(r.monthlyFeeEUR ?? 0),
+      setup_fee_eur: Number(r.setupFeeEUR ?? 0),
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  projects: {
+    table: 'projects',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      current_stage_key: r.currentStageKey || 'Kickoff',
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  requests: {
+    table: 'project_requests',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      status: r.status || 'Pending',
+      request_type: r.type || 'Information',
+      assigned_to: r.assignedToClient ? 'client' : 'team',
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  files: {
+    table: 'client_files',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      folder: r.folder || 'Client Uploads',
+      visible_to_client: r.visibleToClient !== false,
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  meetings: {
+    table: 'meetings',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      meeting_type: r.type || 'Check-in',
+      scheduled_at: r.date || r.scheduledAt || null,
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  tickets: {
+    table: 'tickets',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      status: r.status || 'Open',
+      priority: r.priority || 'Medium',
+      assigned_to: r.assignedTo || null,
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  portals: {
+    table: 'client_portals',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      portal_enabled: r.portalEnabled !== false,
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  monthlyReports: {
+    table: 'monthly_reports',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      month_key: r.month || r.monthKey || '',
+      status: r.status || 'Draft',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  weeklySnapshots: {
+    table: 'weekly_snapshots',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      week_start: r.weekStartDate || r.weekStart || '',
+      status: r.status || 'Draft',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  suggestionTemplates: {
+    table: 'suggestion_templates',
+    toColumns: (r) => ({
+      id: r.id,
+      title: r.title || '',
+      category: r.category || null,
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  clientSuggestions: {
+    table: 'client_suggestions',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      status: r.status || 'Draft',
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  applications: {
+    table: 'applications',
+    toColumns: (r) => ({
+      id: r.id,
+      business_name: r.businessName || '',
+      email: r.email || null,
+      status: r.status || 'New',
+      converted_client_id: r.convertedClientId || null,
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  portalPresets: {
+    table: 'portal_presets',
+    toColumns: (r) => ({
+      id: r.id,
+      name: r.name || '',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  referralCredits: {
+    table: 'referral_credits',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.referrerClientId || r.clientId || '',
+      referred_client_id: r.referredClientId || null,
+      status: r.status || 'Pending',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  referralLedger: {
+    table: 'referral_ledger',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      month_key: r.monthKey || '',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  websiteTemplates: {
+    table: 'website_templates',
+    toColumns: (r) => ({
+      id: r.id,
+      name: r.name || '',
+      template_key: r.templateKey || null,
+      template_type: r.templateType || 'html',
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  templateSources: {
+    table: 'template_sources',
+    toColumns: (r) => ({
+      id: r.id,
+      name: r.name || '',
+      repo_url: r.repoUrl || '',
+      archived_at: isoOrNull(r.archivedAt),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  websiteProjects: {
+    table: 'website_projects',
+    toColumns: (r) => ({
+      id: r.id,
+      title: r.title || r.businessName || '',
+      lead_id: r.leadId || null,
+      client_id: r.clientId || null,
+      mode: r.mode || 'html',
+      status: r.status || 'Draft',
+      deleted_at: isoOrNull(r.deletedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  demoSites: {
+    table: 'demo_sites',
+    toColumns: (r) => ({
+      id: r.id,
+      lead_id: r.leadId || null,
+      client_id: r.clientId || null,
+      status: r.status || 'Draft',
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  demoPins: {
+    table: 'demo_pins',
+    toColumns: (r) => ({
+      id: r.id,
+      project_id: r.projectId || '',
+      status: r.status || 'Open',
+      author_role: r.authorRole || 'Internal',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  revealTokens: {
+    table: 'reveal_tokens',
+    toColumns: (r) => ({
+      id: r.id,
+      project_id: r.projectId || '',
+      revoked_at: isoOrNull(r.revokedAt),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  customVersions: {
+    table: 'custom_versions',
+    toColumns: (r) => ({
+      id: r.id,
+      project_id: r.projectId || '',
+      status: r.status || 'Draft',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  teamMembers: {
+    table: 'team_members',
+    toColumns: (r) => ({
+      id: r.id,
+      name: r.name || '',
+      email: r.email || '',
+      role: r.role || 'Account Manager',
+      status: r.status || 'Active',
+      deactivated_at: isoOrNull(r.deactivatedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  subTeams: {
+    table: 'sub_teams',
+    toColumns: (r) => ({
+      id: r.id,
+      name: r.name || '',
+      archived_at: isoOrNull(r.archivedAt),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  subTeamMembers: {
+    table: 'sub_team_members',
+    toColumns: (r) => ({
+      id: r.id || `${r.subTeamId || ''}:${r.memberId || ''}`,
+      sub_team_id: r.subTeamId || '',
+      member_id: r.memberId || '',
+      role_label: r.roleLabel || '',
+      data: r,
+    }),
+  },
+  subTeamClients: {
+    table: 'sub_team_clients',
+    toColumns: (r) => ({
+      id: r.id || `${r.subTeamId || ''}:${r.clientId || ''}`,
+      sub_team_id: r.subTeamId || '',
+      client_id: r.clientId || '',
+      data: r,
+    }),
+  },
+  teamRequests: {
+    table: 'team_requests',
+    toColumns: (r) => ({
+      id: r.id,
+      member_id: r.memberId || null,
+      client_id: r.clientId || null,
+      status: r.status || 'Open',
+      priority: r.priority || 'Normal',
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  timeEntries: {
+    table: 'time_entries',
+    toColumns: (r) => ({
+      id: r.id,
+      member_id: r.memberId || '',
+      client_id: r.clientId || null,
+      task_id: r.taskId || null,
+      source: r.source || 'timer',
+      duration_minutes: Number(r.durationMinutes ?? 0),
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  notifications: {
+    table: 'in_app_notifications',
+    toColumns: (r) => ({
+      id: r.id,
+      target_role: r.targetRole || null,
+      target_member_id: r.targetMemberId || null,
+      is_read: Boolean(r.read),
+      data: r,
+    }),
+  },
+  payments: {
+    table: 'payments',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      invoice_id: r.invoiceId || null,
+      status: r.status || 'Pending',
+      amount_eur: Number(r.amountEUR ?? 0),
+      paid_at: r.paidAt || null,
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+  invoices: {
+    table: 'invoices',
+    toColumns: (r) => ({
+      id: r.id,
+      client_id: r.clientId || '',
+      invoice_number: r.number || r.invoiceNumber || r.id,
+      status: r.status || 'Draft',
+      total_eur: Number(r.total ?? r.amountEUR ?? r.totalEUR ?? 0),
+      due_date: r.dueDate || null,
+      is_demo: Boolean(r.isDemo),
+      updated_at: new Date().toISOString(),
+      data: r,
+    }),
+  },
+};
+
+export function hydrateRowFromDb(collection: string, row: any): any {
+  if (!row) return row;
+  if (collection === 'suppression') {
+    return {
+      id: row.id,
+      contactValue: row.contact_value,
+      type: row.type,
+      reason: row.reason,
+      dateAdded: row.date_added || (row.created_at ? String(row.created_at).split('T')[0] : ''),
+      addedBy: row.added_by || 'Admin',
+      notes: row.notes || undefined,
+      archivedAt: row.archived_at || null,
+      isDemo: Boolean(row.is_demo),
+    };
+  }
+  if (row.data && typeof row.data === 'object') {
+    return { ...row.data };
+  }
+  return row;
+}
+
+export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpActor): McpBackendStore {
+  return {
+    mode: 'supabase',
+
+    async listCollection(collection: string): Promise<any[]> {
+      const meta = WORKSPACE_COLLECTION_MAP[collection];
+      if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
+      const { data, error } = await userClient.from(meta.table).select('*');
+      if (error) throw new Error(`Failed to load ${collection}: ${error.message}`);
+      return (data || []).map((row: any) => hydrateRowFromDb(collection, row));
+    },
+
+    async upsertRecord(collection: string, record: any): Promise<any> {
+      const meta = WORKSPACE_COLLECTION_MAP[collection];
+      if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
+      const row = meta.toColumns(record);
+      const { error } = await userClient.from(meta.table).upsert(row, { onConflict: 'id' });
+      if (error) throw new Error(`Failed to save ${collection} record: ${error.message}`);
+      return record;
+    },
+
+    async upsertMany(collection: string, records: any[]): Promise<any[]> {
+      const meta = WORKSPACE_COLLECTION_MAP[collection];
+      if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
+      if (records.length === 0) return [];
+      const rows = records.map((r) => meta.toColumns(r));
+      const { error } = await userClient.from(meta.table).upsert(rows, { onConflict: 'id' });
+      if (error) throw new Error(`Failed to save ${collection} batch: ${error.message}`);
+      return records;
+    },
+
+    async getSetting(key: string): Promise<any> {
+      const { data, error } = await userClient
+        .from('workspace_settings')
+        .select('data')
+        .eq('key', key)
+        .maybeSingle();
+      if (error) throw new Error(`Failed to load setting "${key}": ${error.message}`);
+      return data?.data ?? null;
+    },
+
+    async saveSetting(key: string, value: any, actorUserId?: string): Promise<any> {
+      const { error } = await userClient.from('workspace_settings').upsert(
+        {
+          key,
+          updated_by: actorUserId || actor.userId,
+          updated_at: new Date().toISOString(),
+          data: value,
+        },
+        { onConflict: 'key' }
+      );
+      if (error) throw new Error(`Failed to save setting "${key}": ${error.message}`);
+      return value;
+    },
+
+    async insertConfirmation(rec): Promise<ConfirmationRecord> {
+      const { data, error } = await userClient
+        .from('mcp_confirmations')
+        .insert({
+          token_hash: rec.tokenHash,
+          actor_user_id: rec.actorUserId,
+          actor_role: rec.actorRole,
+          tool_name: rec.toolName,
+          payload_hash: rec.payloadHash,
+          preview_summary: rec.previewSummary,
+          expires_at: rec.expiresAt,
+        })
+        .select('*')
+        .single();
+      if (error || !data) {
+        throw new Error(`Failed to create confirmation challenge: ${error?.message || 'unknown error'}`);
+      }
+      return {
+        id: data.id,
+        tokenHash: data.token_hash,
+        actorUserId: data.actor_user_id,
+        actorRole: data.actor_role,
+        toolName: data.tool_name,
+        payloadHash: data.payload_hash,
+        previewSummary: data.preview_summary,
+        expiresAt: data.expires_at,
+        consumedAt: data.consumed_at,
+        createdAt: data.created_at,
+      };
+    },
+
+    async consumeConfirmation(params): Promise<ConfirmationRecord> {
+      const { data, error } = await userClient.rpc('consume_mcp_confirmation', {
+        p_token_hash: params.tokenHash,
+        p_tool_name: params.toolName,
+        p_payload_hash: params.payloadHash,
+      });
+      if (error || !data) {
+        const err = new Error(
+          error?.message || 'Invalid, mismatched, already used, or expired confirmation token.'
+        ) as Error & { statusCode?: number };
+        err.statusCode = 403;
+        throw err;
+      }
+      return {
+        id: data.id,
+        tokenHash: data.token_hash,
+        actorUserId: data.actor_user_id,
+        actorRole: data.actor_role,
+        toolName: data.tool_name,
+        payloadHash: data.payload_hash,
+        previewSummary: data.preview_summary,
+        expiresAt: data.expires_at,
+        consumedAt: data.consumed_at,
+        createdAt: data.created_at,
+      };
+    },
+
+    async getIdempotency(actorUserId: string, toolName: string, key: string): Promise<IdempotencyRecord | null> {
+      const { data, error } = await userClient
+        .from('mcp_idempotency_records')
+        .select('*')
+        .eq('actor_user_id', actorUserId)
+        .eq('tool_name', toolName)
+        .eq('idempotency_key', key)
+        .maybeSingle();
+      if (error || !data) return null;
+      return {
+        actorUserId: data.actor_user_id,
+        toolName: data.tool_name,
+        idempotencyKey: data.idempotency_key,
+        requestHash: data.request_hash,
+        responseJson: data.response_json,
+        createdAt: data.created_at,
+      };
+    },
+
+    async saveIdempotency(rec): Promise<void> {
+      await userClient.from('mcp_idempotency_records').upsert(
+        {
+          actor_user_id: rec.actorUserId,
+          tool_name: rec.toolName,
+          idempotency_key: rec.idempotencyKey,
+          request_hash: rec.requestHash,
+          response_json: rec.responseJson,
+        },
+        { onConflict: 'actor_user_id,tool_name,idempotency_key' }
+      );
+    },
+
+    async insertAuditLog(entry: AuditLogInput): Promise<void> {
+      await userClient.from('mcp_audit_logs').insert({
+        actor_user_id: entry.actorUserId || actor.userId,
+        actor_email: entry.actorEmail || actor.email,
+        actor_role: entry.actorRole || actor.role,
+        oauth_client_id: entry.oauthClientId || null,
+        tool_name: entry.toolName,
+        action_type: entry.actionType,
+        resource_type: entry.resourceType || null,
+        resource_id: entry.resourceId || null,
+        status: entry.status,
+        request_summary: entry.requestSummary,
+        result_summary: entry.resultSummary,
+        confirmation_id: entry.confirmationId || null,
+        idempotency_key: entry.idempotencyKey || null,
+        error_message: entry.errorMessage || null,
+      });
+    },
+
+    async listAuditLogs(limit = 50): Promise<any[]> {
+      const { data, error } = await userClient
+        .from('mcp_audit_logs')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      if (error) throw new Error(error.message);
+      return data || [];
+    },
+
+    async listConnectedApps(userId?: string): Promise<any[]> {
+      let query = userClient
+        .from('mcp_connected_apps')
+        .select('*')
+        .order('created_at', { ascending: false });
+      if (userId && actor.role !== 'Admin') {
+        query = query.eq('user_id', userId);
+      }
+      const { data, error } = await query;
+      if (error) throw new Error(error.message);
+      return data || [];
+    },
+
+    async revokeConnectedApp(appId: string): Promise<boolean> {
+      const { data, error } = await userClient.rpc('revoke_mcp_connected_app', {
+        p_app_id: appId,
+      });
+      if (error) throw new Error(error.message);
+      return Boolean(data);
+    },
+
+    async createWorkspaceBackup(label: string, source: string, actorUserId: string): Promise<any> {
+      const snapshot: Record<string, any> = {
+        version: 3,
+        updatedAt: new Date().toISOString(),
+      };
+      const entityCounts: Record<string, number> = {};
+      for (const collection of Object.keys(WORKSPACE_COLLECTION_MAP)) {
+        const items = await this.listCollection(collection);
+        snapshot[collection] = items;
+        entityCounts[collection] = items.length;
+      }
+      const { data: settingsRows } = await userClient.from('workspace_settings').select('key, data');
+      if (Array.isArray(settingsRows)) {
+        for (const s of settingsRows) {
+          snapshot[s.key] = s.data;
+        }
+      }
+
+      const { data, error } = await userClient
+        .from('workspace_backups')
+        .insert({
+          label,
+          source,
+          created_by: actorUserId,
+          entity_counts: entityCounts,
+          snapshot,
+        })
+        .select('id, label, source, entity_counts, created_at')
+        .single();
+      if (error) throw new Error(error.message);
+      return data;
+    },
+
+    async listWorkspaceBackups(limit = 20): Promise<any[]> {
+      const { data, error } = await userClient
+        .from('workspace_backups')
+        .select('id, label, source, created_by, entity_counts, created_at')
+        .order('created_at', { ascending: false })
+        .limit(limit);
+      if (error) throw new Error(error.message);
+      return data || [];
+    },
+
+    async getWorkspaceBackupById(backupId: string): Promise<any | null> {
+      const { data, error } = await userClient
+        .from('workspace_backups')
+        .select('*')
+        .eq('id', backupId)
+        .maybeSingle();
+      if (error) throw new Error(error.message);
+      return data || null;
+    },
+
+    async restoreWorkspaceBackupSnapshot(snapshot: any, actorUserId: string): Promise<{ restoredCounts: Record<string, number> }> {
+      const restoredCounts: Record<string, number> = {};
+      for (const collection of Object.keys(WORKSPACE_COLLECTION_MAP)) {
+        if (Array.isArray(snapshot?.[collection]) && snapshot[collection].length > 0) {
+          await this.upsertMany(collection, snapshot[collection]);
+          restoredCounts[collection] = snapshot[collection].length;
+        }
+      }
+      const settingKeys = [
+        'daily_send_limit',
+        'sequence_timezone_settings',
+        'team_settings',
+        'application_settings',
+        'portal_experience_config',
+        'portal_features_default',
+        'referral_programme_config',
+        'packages_settings',
+        'website_studio_settings',
+      ];
+      for (const sKey of settingKeys) {
+        if (snapshot?.[sKey] !== undefined) {
+          await this.saveSetting(sKey, snapshot[sKey], actorUserId);
+        }
+      }
+      return { restoredCounts };
+    },
+
+    // Existing Supabase Website Previews & Campaigns RPC wrappers
+    async createWebsitePreviewLink(input: any): Promise<any> {
+      const { data, error } = await userClient.rpc('create_website_preview', {
+        p_template_key: input.templateKey,
+        p_payload: input.payload,
+        p_label: input.label,
+        p_days: input.days,
+      });
+      if (error) throw new Error(error.message);
+      return data;
+    },
+
+    async listWebsitePreviewLinks(): Promise<any[]> {
+      const { data, error } = await userClient
+        .from('website_previews')
+        .select('id, campaign_id, label, slug, template_key, lead_snapshot, expires_at, revoked_at, deleted_at, view_count, last_viewed_at, created_at')
+        .is('deleted_at', null)
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      return data || [];
+    },
+
+    async revokeWebsitePreviewLink(previewId: string): Promise<void> {
+      const { error } = await userClient
+        .from('website_previews')
+        .update({ revoked_at: new Date().toISOString() })
+        .eq('id', previewId);
+      if (error) throw new Error(error.message);
+    },
+
+    async softDeleteWebsitePreviewLink(previewId: string): Promise<void> {
+      const { error } = await userClient
+        .from('website_previews')
+        .update({ deleted_at: new Date().toISOString() })
+        .eq('id', previewId);
+      if (error) throw new Error(error.message);
+    },
+
+    async createWebsiteCampaign(input: any): Promise<any> {
+      const { data, error } = await userClient.rpc('create_website_campaign', {
+        p_name: input.name,
+        p_template_key: input.templateKey,
+        p_days: input.days,
+        p_is_demo: Boolean(input.isDemo),
+        p_items: input.items,
+      });
+      if (error) throw new Error(error.message);
+      return data;
+    },
+
+    async listWebsiteCampaigns(): Promise<any[]> {
+      const { data: campaigns, error } = await userClient
+        .from('website_campaigns')
+        .select('*')
+        .is('deleted_at', null)
+        .order('created_at', { ascending: false });
+      if (error) throw new Error(error.message);
+      const { data: previews } = await userClient
+        .from('website_previews')
+        .select('id, campaign_id, label, slug, template_key, expires_at, revoked_at, deleted_at, view_count, last_viewed_at, created_at, lead_snapshot')
+        .not('campaign_id', 'is', null)
+        .is('deleted_at', null);
+
+      const byCid = new Map<string, any[]>();
+      for (const p of previews || []) {
+        const list = byCid.get(p.campaign_id) || [];
+        const status = p.revoked_at
+          ? 'Revoked'
+          : p.expires_at && new Date(p.expires_at).getTime() <= Date.now()
+            ? 'Expired'
+            : 'Active';
+        list.push({
+          ...p,
+          status,
+        });
+        byCid.set(p.campaign_id, list);
+      }
+
+      return (campaigns || []).map((c: any) => {
+        const items = byCid.get(c.id) || [];
+        const expiresAt = items[0]?.expires_at || '';
+        return {
+          ...c,
+          items,
+          status: deriveWebsiteCampaignStatus(
+            items.map((it) => ({
+              status: it.status,
+              expiresAt: it.expires_at,
+              revokedAt: it.revoked_at,
+            })) as any,
+            expiresAt
+          ),
+        };
+      });
+    },
+
+    async revokeWebsiteCampaign(campaignId: string): Promise<number> {
+      const { data, error } = await userClient.rpc('revoke_website_campaign', {
+        p_campaign_id: campaignId,
+      });
+      if (error) throw new Error(error.message);
+      return Number(data ?? 0);
+    },
+
+    async deleteWebsiteCampaign(campaignId: string): Promise<void> {
+      const { error } = await userClient.rpc('delete_website_campaign', {
+        p_campaign_id: campaignId,
+      });
+      if (error) throw new Error(error.message);
+    },
+  };
+}

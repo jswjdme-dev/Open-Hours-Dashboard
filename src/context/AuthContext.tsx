@@ -3,7 +3,11 @@ import { User as SupabaseUser, Session } from '@supabase/supabase-js';
 import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.ts';
 import { Role } from '../types/index.ts';
 import { normalizeRole } from '../config/navigation.ts';
-import { clearAllDataStores } from '../data/repo.ts';
+import {
+  clearAllDataStores,
+  hydrateWorkspaceFromSupabase,
+  setSupabaseWriteThroughEnabled,
+} from '../data/repo.ts';
 
 export interface ProfileRecord {
   id: string;
@@ -118,6 +122,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setSession(initialSession);
               setUser(initialSession.user);
               setProfile(prof);
+              hydrateWorkspaceFromSupabase().catch(() => {});
             }
           }
         } catch (err: any) {
@@ -151,6 +156,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setUser(newSession.user);
               setProfile(prof);
               setError(null);
+              hydrateWorkspaceFromSupabase().catch(() => {});
             }
           }
         } catch (err: any) {
@@ -235,7 +241,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       console.warn('Error during Supabase signOut:', err);
     }
 
-    // Clear all in-memory data stores and localStorage keys
+    // Disable write-through before clearing stores on sign-out
+    setSupabaseWriteThroughEnabled(false);
     clearAllDataStores();
 
     setUser(null);

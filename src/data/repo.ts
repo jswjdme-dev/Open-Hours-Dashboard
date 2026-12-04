@@ -2704,6 +2704,7 @@ export function saveStateToStorage(): void {
       leadCustomFields: leadCustomFieldsStore,
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    scheduleSupabaseWriteThrough(state);
   } catch (err) {
     console.warn('Failed to save state to localStorage:', err);
   }
@@ -18317,4 +18318,233 @@ export async function deleteWebsiteCampaign(
   saveStateToStorage();
   notifyStoreSubscribers();
 }
+
+// ==========================================
+// SUPABASE SHARED PERSISTENCE BRIDGE (ADDITIVE)
+// ==========================================
+
+let supabaseWriteThroughEnabled = false;
+let supabaseSyncTimer: ReturnType<typeof setTimeout> | null = null;
+
+export function setSupabaseWriteThroughEnabled(enabled: boolean): void {
+  supabaseWriteThroughEnabled = enabled;
+}
+
+function scheduleSupabaseWriteThrough(state: PersistedState): void {
+  if (!supabaseWriteThroughEnabled || !isSupabaseConfigured || typeof window === 'undefined') return;
+  if (supabaseSyncTimer) clearTimeout(supabaseSyncTimer);
+  supabaseSyncTimer = setTimeout(() => {
+    import('../lib/workspacePersistence.ts')
+      .then((mod) => mod.pushSnapshotToSupabaseBackground(state))
+      .catch(() => {});
+  }, 1200);
+}
+
+/**
+ * Returns a complete sanitized workspace snapshot (excluding userCredentials)
+ * covering every PersistedState collection and setting for PostgreSQL migration/backup.
+ */
+export function getFullWorkspaceSnapshotForSync(): Record<string, any> {
+  return {
+    version: SCHEMA_VERSION,
+    updatedAt: new Date().toISOString(),
+    demoRemoved: demoRemovedFlag,
+    leads: [...leadsStore],
+    partners: [...partnersStore],
+    suppression: [...suppressionStore],
+    templates: [...templatesStore],
+    sequenceVersions: [...sequenceVersionsStore],
+    tasks: [...tasksStore],
+    outreachLogs: [...outreachLogsStore],
+    leadActivities: [...leadActivitiesStore],
+    partnerActivities: [...partnerActivitiesStore],
+    dailySendLimit,
+    clients: [...clientsStore],
+    projects: [...projectsStore],
+    requests: [...requestsStore],
+    files: [...filesStore],
+    meetings: [...meetingsStore],
+    tickets: [...ticketsStore],
+    payments: [...paymentsStore],
+    invoices: [...invoicesStore],
+    portals: [...portalsStore],
+    teamMembers: [...teamMembersStore],
+    timeEntries: [...timeEntriesStore],
+    teamSettings: { ...teamSettingsStore },
+    monthlyReports: [...monthlyReportsStore],
+    notifications: [...notificationsStore],
+    outreachChannels: [...outreachChannelsStore],
+    channelStages: [...channelStagesStore],
+    channelSequences: [...channelSequencesStore],
+    sequenceTimezoneSettings: { ...sequenceTimezoneSettingsStore },
+    subTeams: [...subTeamsStore],
+    subTeamMembers: [...subTeamMembersStore],
+    subTeamClients: [...subTeamClientsStore],
+    teamRequests: [...teamRequestsStore],
+    suggestionTemplates: [...suggestionTemplatesStore],
+    clientSuggestions: [...clientSuggestionsStore],
+    applications: [...applicationsStore],
+    applicationSettings: { ...applicationSettingsStore },
+    websiteTemplates: [...websiteTemplatesStore],
+    demoSites: [...demoSitesStore],
+    websiteProjects: [...websiteProjectsStore],
+    portalExperienceConfig: { ...portalExperienceConfigStore },
+    weeklySnapshots: [...weeklySnapshotsStore],
+    referralProgrammeConfig: { ...referralProgrammeConfigStore },
+    referralCredits: [...referralCreditsStore],
+    referralLedger: [...referralLedgerStore],
+    portalPresets: [...portalPresetsStore],
+    portalFeaturesDefault: { ...portalFeaturesDefaultStore },
+    packagesSettings: { ...packagesSettingsStore },
+    proposals: [...proposalsStore],
+    demoPins: [...demoPinsStore],
+    revealTokens: [...revealTokensStore],
+    templateSources: [...templateSourcesStore],
+    customVersions: [...customVersionsStore],
+    websiteStudioSettings: { ...websiteStudioSettingsStore },
+    leadCustomFields: [...leadCustomFieldsStore],
+  };
+}
+
+/**
+ * Applies a sanitized remote/backup snapshot into live in-memory stores.
+ * Never touches userCredentials and preserves existing records when mode === 'merge'.
+ */
+export function applyHydratedWorkspaceSnapshot(
+  snapshot: Record<string, any>,
+  mode: 'merge' | 'replace' = 'merge'
+): void {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  const applyArr = <T extends { id: string }>(current: T[], incoming: any): T[] => {
+    if (!Array.isArray(incoming)) return current;
+    return mode === 'replace' ? [...incoming] : mergeById(current, incoming);
+  };
+
+  leadsStore = applyArr(leadsStore, snapshot.leads);
+  partnersStore = applyArr(partnersStore, snapshot.partners);
+  suppressionStore = applyArr(suppressionStore, snapshot.suppression);
+  templatesStore = applyArr(templatesStore, snapshot.templates);
+  sequenceVersionsStore = applyArr(sequenceVersionsStore, snapshot.sequenceVersions);
+  tasksStore = applyArr(tasksStore, snapshot.tasks);
+  outreachLogsStore = applyArr(outreachLogsStore, snapshot.outreachLogs);
+  leadActivitiesStore = applyArr(leadActivitiesStore, snapshot.leadActivities);
+  partnerActivitiesStore = applyArr(partnerActivitiesStore, snapshot.partnerActivities);
+  clientsStore = applyArr(clientsStore, snapshot.clients);
+  projectsStore = applyArr(projectsStore, snapshot.projects);
+  requestsStore = applyArr(requestsStore, snapshot.requests);
+  filesStore = applyArr(filesStore, snapshot.files);
+  meetingsStore = applyArr(meetingsStore, snapshot.meetings);
+  ticketsStore = applyArr(ticketsStore, snapshot.tickets);
+  paymentsStore = applyArr(paymentsStore, snapshot.payments);
+  invoicesStore = applyArr(invoicesStore, snapshot.invoices);
+  portalsStore = applyArr(portalsStore, snapshot.portals);
+  teamMembersStore = applyArr(teamMembersStore, snapshot.teamMembers);
+  timeEntriesStore = applyArr(timeEntriesStore, snapshot.timeEntries);
+  monthlyReportsStore = applyArr(monthlyReportsStore, snapshot.monthlyReports);
+  notificationsStore = applyArr(notificationsStore, snapshot.notifications);
+  outreachChannelsStore = applyArr(outreachChannelsStore, snapshot.outreachChannels);
+  channelStagesStore = applyArr(channelStagesStore, snapshot.channelStages);
+  channelSequencesStore = applyArr(channelSequencesStore, snapshot.channelSequences);
+  subTeamsStore = applyArr(subTeamsStore, snapshot.subTeams);
+  const mergeByCompositeKey = <T>(
+    current: T[],
+    incoming: any[],
+    getKey: (item: T) => string
+  ): T[] => {
+    if (mode === 'replace') return [...incoming];
+    const map = new Map<string, T>();
+    current.forEach((item) => map.set(getKey(item), item));
+    incoming.forEach((item: T) => {
+      if (!item) return;
+      const key = getKey(item);
+      const existing = map.get(key);
+      map.set(key, existing ? { ...existing, ...item } : item);
+    });
+    return Array.from(map.values());
+  };
+
+  if (Array.isArray(snapshot.subTeamMembers)) {
+    subTeamMembersStore = mergeByCompositeKey(
+      subTeamMembersStore,
+      snapshot.subTeamMembers,
+      (m) => `${m.subTeamId}::${m.memberId}`
+    );
+  }
+  if (Array.isArray(snapshot.subTeamClients)) {
+    subTeamClientsStore = mergeByCompositeKey(
+      subTeamClientsStore,
+      snapshot.subTeamClients,
+      (c) => `${c.subTeamId}::${c.clientId}`
+    );
+  }
+  teamRequestsStore = applyArr(teamRequestsStore, snapshot.teamRequests);
+  suggestionTemplatesStore = applyArr(suggestionTemplatesStore, snapshot.suggestionTemplates);
+  clientSuggestionsStore = applyArr(clientSuggestionsStore, snapshot.clientSuggestions);
+  applicationsStore = applyArr(applicationsStore, snapshot.applications);
+  websiteTemplatesStore = applyArr(websiteTemplatesStore, snapshot.websiteTemplates);
+  demoSitesStore = applyArr(demoSitesStore, snapshot.demoSites);
+  websiteProjectsStore = applyArr(websiteProjectsStore, snapshot.websiteProjects);
+  weeklySnapshotsStore = applyArr(weeklySnapshotsStore, snapshot.weeklySnapshots);
+  referralCreditsStore = applyArr(referralCreditsStore, snapshot.referralCredits);
+  referralLedgerStore = applyArr(referralLedgerStore, snapshot.referralLedger);
+  portalPresetsStore = applyArr(portalPresetsStore, snapshot.portalPresets);
+  proposalsStore = applyArr(proposalsStore, snapshot.proposals);
+  demoPinsStore = applyArr(demoPinsStore, snapshot.demoPins);
+  revealTokensStore = applyArr(revealTokensStore, snapshot.revealTokens);
+  templateSourcesStore = applyArr(templateSourcesStore, snapshot.templateSources);
+  customVersionsStore = applyArr(customVersionsStore, snapshot.customVersions);
+  leadCustomFieldsStore = applyArr(leadCustomFieldsStore, snapshot.leadCustomFields);
+
+  if (typeof snapshot.dailySendLimit === 'number') dailySendLimit = snapshot.dailySendLimit;
+  if (snapshot.teamSettings) teamSettingsStore = { ...teamSettingsStore, ...snapshot.teamSettings };
+  if (snapshot.sequenceTimezoneSettings) {
+    sequenceTimezoneSettingsStore = { ...sequenceTimezoneSettingsStore, ...snapshot.sequenceTimezoneSettings };
+  }
+  if (snapshot.applicationSettings) {
+    applicationSettingsStore = { ...applicationSettingsStore, ...snapshot.applicationSettings };
+  }
+  if (snapshot.portalExperienceConfig) {
+    portalExperienceConfigStore = {
+      ...portalExperienceConfigStore,
+      ...snapshot.portalExperienceConfig,
+      welcomeFlow: mergePortalWelcomeFlowConfig(snapshot.portalExperienceConfig.welcomeFlow),
+    };
+  }
+  if (snapshot.referralProgrammeConfig) {
+    referralProgrammeConfigStore = { ...referralProgrammeConfigStore, ...snapshot.referralProgrammeConfig };
+  }
+  if (snapshot.portalFeaturesDefault) {
+    portalFeaturesDefaultStore = { ...portalFeaturesDefaultStore, ...snapshot.portalFeaturesDefault };
+  }
+  if (snapshot.packagesSettings && Array.isArray(snapshot.packagesSettings.packages)) {
+    packagesSettingsStore = { ...packagesSettingsStore, ...snapshot.packagesSettings };
+  }
+  if (snapshot.websiteStudioSettings) {
+    websiteStudioSettingsStore = { ...websiteStudioSettingsStore, ...snapshot.websiteStudioSettings };
+  }
+
+  saveStateToStorage();
+  notifyStoreSubscribers();
+}
+
+export async function hydrateWorkspaceFromSupabase(): Promise<{
+  connected: boolean;
+  loadedCollections: number;
+}> {
+  if (!isSupabaseConfigured) {
+    return { connected: false, loadedCollections: 0 };
+  }
+  try {
+    const mod = await import('../lib/workspacePersistence.ts');
+    const res = await mod.loadWorkspaceFromSupabase();
+    if (res.connected && res.snapshot && res.loadedCollections > 0) {
+      applyHydratedWorkspaceSnapshot(res.snapshot, 'merge');
+    }
+    supabaseWriteThroughEnabled = true;
+    return { connected: res.connected, loadedCollections: res.loadedCollections };
+  } catch {
+    return { connected: false, loadedCollections: 0 };
+  }
+}
+
 

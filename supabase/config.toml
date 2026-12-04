@@ -1,0 +1,22 @@
+# Supabase configuration for Open Hours Dashboard & MCP Server
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[auth]
+enabled = true
+enable_signup = false
+
+# Allow OAuth 2.1 Server (configured in Supabase Dashboard -> Authentication -> OAuth Server)
+[auth.oauth_server]
+enabled = true
+allow_dynamic_registration = true
+
+# MCP Edge Function verifies OAuth 2.1 / Supabase JWT inside the handler so it can
+# serve unauthenticated RFC 9728 /.well-known/oauth-protected-resource discovery
+# and emit compliant WWW-Authenticate Bearer challenges on 401.
+[functions.mcp]
+verify_jwt = false
