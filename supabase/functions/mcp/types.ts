@@ -1,4 +1,4 @@
-import type { Role, MemberPermissions } from '../../../src/types/index.ts';
+import type { Role, MemberPermissions } from './_shared/types.ts';
 
 export interface McpActor {
   userId: string;
