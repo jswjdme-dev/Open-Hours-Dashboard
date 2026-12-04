@@ -127,11 +127,19 @@ export const OAuthConsentPage: React.FC = () => {
                   <div className="min-w-0 flex-1">
                     <p className="text-[11px] font-medium uppercase tracking-[0.12em] text-[#7A8D93]">Requesting application</p>
                     <h2 className="mt-1 break-words text-[16px] font-semibold text-[#152F39]">{request.client?.name || 'Unknown application'}</h2>
-                    {request.client?.uri && (
-                      <a href={request.client.uri} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 break-all text-[12px] text-[#527581] hover:text-[#1E4A5C]">
-                        {request.client.uri}<ArrowUpRight size={12} />
-                      </a>
-                    )}
+                    {request.client?.uri && (() => {
+                      try {
+                        const clientUrl = new URL(request.client.uri);
+                        if (clientUrl.protocol !== 'https:' && clientUrl.protocol !== 'http:') return null;
+                        return (
+                          <a href={clientUrl.toString()} target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 break-all text-[12px] text-[#527581] hover:text-[#1E4A5C]">
+                            {clientUrl.toString()}<ArrowUpRight size={12} />
+                          </a>
+                        );
+                      } catch {
+                        return null;
+                      }
+                    })()}
                   </div>
                 </div>
               </div>
