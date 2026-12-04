@@ -11,14 +11,14 @@ import type {
   TeamSettingsConfig,
   Ticket,
   TimeEntry,
-} from '../../../src/types/index.ts';
+} from './_shared/types.ts';
 import type { McpActor, McpBackendStore } from './types.ts';
 import {
   calculateFunnelBottleneck,
   computeBallInCourt,
   computeClientHealthScore,
   computeMRRFromPayments,
-} from '../../../src/lib/logic.ts';
+} from './_shared/logic.ts';
 import { canSeeCostRates, canSeeFinance } from './permissions.ts';
 
 export async function computeWorkspaceOverview(store: McpBackendStore, actor: McpActor) {
