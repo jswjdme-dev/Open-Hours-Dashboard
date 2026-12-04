@@ -2720,6 +2720,16 @@ export function exportAllDataJson(): string {
   return JSON.stringify(state, null, 2);
 }
 
+/**
+ * Creates a recovery backup for sign-out without exporting local sign-in
+ * credential hashes and salts. Supabase Auth accounts are managed separately.
+ */
+export function exportWorkspaceBackupJson(): string {
+  const state = JSON.parse(exportAllDataJson()) as PersistedState;
+  delete state.userCredentials;
+  return JSON.stringify(state, null, 2);
+}
+
 export function importDataJson(jsonString: string): {
   success: boolean;
   error?: string;
