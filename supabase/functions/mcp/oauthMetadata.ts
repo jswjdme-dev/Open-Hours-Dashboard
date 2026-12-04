@@ -59,7 +59,7 @@ export function withOAuthProtectedResource(
         resource: getMcpResourceEndpoint(req, config),
         authorization_servers: [authServerBase],
         bearer_methods_supported: ['header'],
-        scopes_supported: ['openid', 'profile', 'email', 'mcp:read', 'mcp:write', 'mcp:admin'],
+        scopes_supported: ['openid', 'email', 'profile', 'phone'],
         resource_name: 'Open Hours Console MCP',
         resource_documentation: config.documentationUrl || 'https://open-hours-dashboard.onrender.com/',
       };
