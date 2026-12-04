@@ -583,6 +583,7 @@ export const WORKSPACE_COLLECTION_MAP: Record<string, CollectionTableMeta> = {
       data: r,
     }),
   },
+};
 
 for (const [collection, meta] of Object.entries(WORKSPACE_COLLECTION_MAP)) {
   if (collection !== 'suppression') meta.table = 'mcp_workspace_records';
@@ -647,9 +648,9 @@ export function toWorkspaceStorageRows(collection: string, record: any): Workspa
     }
     if (Object.keys(privateData).length > 0) {
       privateRows.push({
-        id: `${collection}:${record.id}:${sensitivity}`,
+        id: `${collection}:${resolvedId}:${sensitivity}`,
         collection,
-        record_id: record.id,
+        record_id: resolvedId,
         sensitivity,
         data: privateData,
       });
@@ -657,9 +658,9 @@ export function toWorkspaceStorageRows(collection: string, record: any): Workspa
   }
 
   const workspaceRow = {
-    id: `${collection}:${record.id}`,
+    id: `${collection}:${resolvedId}`,
     collection,
-    record_id: record.id,
+    record_id: resolvedId,
     data: clean,
   };
   return { workspaceRow, privateRows };
@@ -674,8 +675,6 @@ export function hydrateWorkspaceStorageRow(row: any, privateRows: any[] = []): a
   }
   return hydrated;
 }
-
-};
 
 export function hydrateRowFromDb(collection: string, row: any): any {
   if (!row) return row;
