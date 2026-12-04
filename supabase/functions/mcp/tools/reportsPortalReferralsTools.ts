@@ -6,7 +6,7 @@ import type {
   ClientWeeklySnapshot,
   Project,
   ReferralCredit,
-} from '../../../../src/types/index.ts';
+} from '../_shared/types.ts';
 import type { McpToolDefinition } from '../types.ts';
 import {
   ADMIN_AM_ROLES,
