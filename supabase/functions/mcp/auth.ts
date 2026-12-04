@@ -1,5 +1,5 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import type { Role, MemberPermissions } from '../../../src/types/index.ts';
+import type { Role, MemberPermissions } from './_shared/types.ts';
 import type { McpActor } from './types.ts';
 import { normalizeMcpRole } from './permissions.ts';
 import { buildCorsHeaders } from './cors.ts';
