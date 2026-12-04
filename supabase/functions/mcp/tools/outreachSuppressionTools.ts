@@ -1,5 +1,5 @@
-import type { Lead, SuppressionEntry } from '../../../../src/types/index.ts';
-import { checkIsSuppressed } from '../../../../src/lib/logic.ts';
+import type { Lead, SuppressionEntry } from '../_shared/types.ts';
+import { checkIsSuppressed } from '../_shared/logic.ts';
 import type { McpToolDefinition } from '../types.ts';
 import {
   ADMIN_AM_ROLES,
