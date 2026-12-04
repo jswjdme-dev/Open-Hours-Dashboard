@@ -5,8 +5,8 @@ import type {
   Project,
   TeamMemberProfile,
   TimeEntry,
-} from '../../../../src/types/index.ts';
-import { computeMRRFromPayments } from '../../../../src/lib/logic.ts';
+} from '../_shared/types.ts';
+import { computeMRRFromPayments } from '../_shared/logic.ts';
 import type { McpToolDefinition } from '../types.ts';
 import {
   ADMIN_AM_ROLES,
