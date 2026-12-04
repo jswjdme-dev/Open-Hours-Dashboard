@@ -1,12 +1,12 @@
-import type { DemoPin, WebsiteProject, WebsiteTemplate } from '../../../../src/types/index.ts';
+import type { DemoPin, WebsiteProject, WebsiteTemplate } from '../_shared/types.ts';
 import {
   DEFAULT_ALLOWED_PREVIEW_DOMAINS,
   validateChangelog,
   validateCommitSha,
   validatePreviewUrl,
-} from '../../../../src/lib/customWebsiteValidation.ts';
-import { validateReactTemplateManifest } from '../../../../src/lib/reactTemplateManifest.ts';
-import { CAMPAIGN_MAX_LEADS } from '../../../../src/lib/websiteCampaign.ts';
+} from '../_shared/customWebsiteValidation.ts';
+import { validateReactTemplateManifest } from '../_shared/reactTemplateManifest.ts';
+import { CAMPAIGN_MAX_LEADS } from '../_shared/websiteCampaign.ts';
 import type { McpToolDefinition } from '../types.ts';
 import { STUDIO_ROLES, makeId, paginateList, todayIsoDate } from './common.ts';
 import { PermissionError, stripForbiddenClientPortalFields } from '../permissions.ts';
