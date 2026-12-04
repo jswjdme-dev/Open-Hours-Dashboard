@@ -2,6 +2,8 @@ import { supabase, isSupabaseConfigured } from './supabaseClient.ts';
 import {
   WORKSPACE_COLLECTION_MAP,
   hydrateRowFromDb,
+  hydrateWorkspaceStorageRow,
+  toWorkspaceStorageRows,
 } from '../../supabase/functions/mcp/store.ts';
 
 export const WORKSPACE_SETTING_KEYS: Array<{ dbKey: string; stateKey: string; label: string }> = [
@@ -15,6 +17,55 @@ export const WORKSPACE_SETTING_KEYS: Array<{ dbKey: string; stateKey: string; la
   { dbKey: 'packages_settings', stateKey: 'packagesSettings', label: 'Service Packages Pricing' },
   { dbKey: 'website_studio_settings', stateKey: 'websiteStudioSettings', label: 'Website Studio Settings' },
 ];
+
+
+async function readCollectionFromSupabase(collection: string): Promise<any[]> {
+  if (!supabase) return [];
+  if (collection === 'suppression') {
+    const { data, error } = await supabase.from('suppression_list').select('*');
+    if (error) throw error;
+    return (data || []).map((row) => hydrateRowFromDb(collection, row));
+  }
+  const { data, error } = await supabase
+    .from('mcp_workspace_records')
+    .select('id,collection,record_id,data')
+    .eq('collection', collection);
+  if (error) throw error;
+  const { data: privateRows, error: privateError } = await supabase
+    .from('mcp_workspace_private_records')
+    .select('collection,record_id,sensitivity,data')
+    .eq('collection', collection);
+  if (privateError) throw privateError;
+  return (data || []).map((row) =>
+    hydrateWorkspaceStorageRow(
+      row,
+      (privateRows || []).filter((entry) => entry.record_id === row.record_id)
+    )
+  );
+}
+
+async function writeCollectionToSupabase(collection: string, records: any[]): Promise<void> {
+  if (!supabase || records.length === 0) return;
+  const mapped = records.map((record) => toWorkspaceStorageRows(collection, record));
+  if (collection === 'suppression') {
+    const { error } = await supabase
+      .from('suppression_list')
+      .upsert(mapped.map((row) => row.workspaceRow), { onConflict: 'id' });
+    if (error) throw error;
+    return;
+  }
+  const { error } = await supabase
+    .from('mcp_workspace_records')
+    .upsert(mapped.map((row) => row.workspaceRow), { onConflict: 'collection,record_id' });
+  if (error) throw error;
+  const privateRows = mapped.flatMap((row) => row.privateRows);
+  if (privateRows.length > 0) {
+    const { error: privateError } = await supabase
+      .from('mcp_workspace_private_records')
+      .upsert(privateRows, { onConflict: 'collection,record_id,sensitivity' });
+    if (privateError) throw privateError;
+  }
+}
 
 export type ConflictStrategy = 'merge_prefer_local' | 'skip_existing_remote' | 'prefer_newer';
 
@@ -92,23 +143,7 @@ export async function inspectWorkspaceSyncDiff(
     totalLocalRecords += localRows.length;
 
     try {
-      const { data: remoteRaw, error } = await supabase.from(meta.table).select('*');
-      if (error) {
-        collections.push({
-          collection,
-          table: meta.table,
-          localCount: localRows.length,
-          remoteCount: 0,
-          newToRemoteCount: localRows.length,
-          conflictCount: 0,
-          matchedCount: 0,
-          conflicts: [],
-          error: error.message,
-        });
-        continue;
-      }
-
-      const remoteRows = (remoteRaw || []).map((row) => hydrateRowFromDb(collection, row));
+      const remoteRows = await readCollectionFromSupabase(collection);
       totalRemoteRecords += remoteRows.length;
 
       const remoteMap = new Map<string, any>();
@@ -272,16 +307,16 @@ export async function migrateWorkspaceToSupabase(params: {
     try {
       let rowsToPush = rawRows;
       if (params.strategy === 'skip_existing_remote' || params.strategy === 'prefer_newer') {
-        const { data: existingRemote } = await supabase.from(meta.table).select('id, updated_at, data');
+        const existingRemote = await readCollectionFromSupabase(collection);
         const remoteById = new Map<string, any>();
-        (existingRemote || []).forEach((r: any) => remoteById.set(String(r.id), r));
+        existingRemote.forEach((record: any) => remoteById.set(String(record.id), record));
 
         rowsToPush = rawRows.filter((loc) => {
           const rem = remoteById.get(String(loc.id));
           if (!rem) return true;
           if (params.strategy === 'skip_existing_remote') return false;
           const locTs = new Date(loc.updatedAt || loc.lastActivityAt || loc.createdAt || 0).getTime();
-          const remTs = new Date(rem.updated_at || rem.data?.updatedAt || 0).getTime();
+          const remTs = new Date(rem.updatedAt || rem.lastActivityAt || rem.createdAt || 0).getTime();
           return locTs >= remTs;
         });
       }
@@ -289,11 +324,8 @@ export async function migrateWorkspaceToSupabase(params: {
       const CHUNK_SIZE = 75;
       let processed = 0;
       for (let i = 0; i < rowsToPush.length; i += CHUNK_SIZE) {
-        const chunk = rowsToPush.slice(i, i + CHUNK_SIZE).map((r) => meta.toColumns(r));
-        const { error } = await supabase.from(meta.table).upsert(chunk, { onConflict: 'id' });
-        if (error) {
-          throw new Error(error.message);
-        }
+        const chunk = rowsToPush.slice(i, i + CHUNK_SIZE);
+        await writeCollectionToSupabase(collection, chunk);
         processed += chunk.length;
         params.onProgress?.({
           collection,
@@ -381,13 +413,9 @@ export async function loadWorkspaceFromSupabase(): Promise<{
   await Promise.all(
     Object.entries(WORKSPACE_COLLECTION_MAP).map(async ([collection, meta]) => {
       try {
-        const { data, error } = await supabase!.from(meta.table).select('*');
-        if (error) {
-          errors.push(`${collection}: ${error.message}`);
-          return;
-        }
-        if (Array.isArray(data) && data.length > 0) {
-          snapshot[collection] = data.map((row) => hydrateRowFromDb(collection, row));
+        const rows = await readCollectionFromSupabase(collection);
+        if (rows.length > 0) {
+          snapshot[collection] = rows;
           loadedCollections += 1;
         }
       } catch (err: any) {
@@ -432,8 +460,8 @@ export async function pushSnapshotToSupabaseBackground(snapshot: Record<string, 
       const list = sanitized[collection];
       if (!Array.isArray(list) || list.length === 0) continue;
       // Only upsert records updated or created recently, or small collections, to avoid flooding
-      const rows = list.slice(0, 200).map((r: any) => meta.toColumns(r));
-      await supabase.from(meta.table).upsert(rows, { onConflict: 'id' });
+      const rows = list.slice(0, 200);
+      await writeCollectionToSupabase(collection, rows);
     }
   } catch {
     // Silent best-effort background write-through; primary local state remains intact
