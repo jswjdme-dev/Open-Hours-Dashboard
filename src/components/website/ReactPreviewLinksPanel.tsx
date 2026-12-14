@@ -40,6 +40,18 @@ interface ReactPreviewLinksPanelProps {
 const SLUG_PRIVACY_NOTICE =
   'The address is based on the business name. Anyone who guesses it can view this page until it expires, so never put private data in the website content.';
 
+function slugifyPreviewLabel(value: string): string {
+  const slug = String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '');
+  return slug.length >= 3 ? slug : 'website';
+}
+
 export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
   projectId,
   projectLabel,
@@ -57,6 +69,16 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
   const customSlugInputId = useId();
   const { profile } = useAuth();
   const resolvedRole = normalizeRole(currentRole ?? profile?.role ?? 'Admin');
+  const suggestedSlug = slugifyPreviewLabel(
+    String(
+      outboundConfig?.details?.businessName ||
+      outboundConfig?.details?.logoText ||
+      outboundConfig?.details?.hero?.title ||
+      outboundConfig?.businessName ||
+      projectLabel ||
+      ''
+    )
+  );
   const canManageFullLink = resolvedRole === 'Admin' || resolvedRole === 'Account Manager';
 
   const [daysInput, setDaysInput] = useState<string>('');
@@ -175,7 +197,7 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
         templatePreviewUrl,
         days: parsedDays,
         projectId,
-        ...(trimmedCustomSlug ? { slug: trimmedCustomSlug } : {}),
+        slug: trimmedCustomSlug || suggestedSlug,
       });
 
       // Keep URL in memory only (never localStorage/audit log)
@@ -357,9 +379,12 @@ export const ReactPreviewLinksPanel: React.FC<ReactPreviewLinksPanelProps> = ({
               value={customSlugInput}
               onChange={(e) => setCustomSlugInput(e.target.value)}
               disabled={creating}
-              placeholder="Auto from business name"
+              placeholder={suggestedSlug}
               className="w-full px-2.5 py-1.5 rounded-lg border border-black/10 bg-white text-xs font-mono text-[#101828] placeholder:font-sans focus:border-[#D92D50] focus:outline-none"
             />
+            <p className="text-[10px] text-[#667085]">
+              Suggested slug: <span className="font-mono font-semibold">/{suggestedSlug}</span> (created when you click the button)
+            </p>
           </div>
 
           <button
