@@ -449,14 +449,21 @@ export async function loadWorkspaceFromSupabase(): Promise<{
   };
 }
 
-export async function pushSnapshotToSupabaseBackground(snapshot: Record<string, any>): Promise<void> {
+export async function pushSnapshotToSupabaseBackground(
+  snapshot: Record<string, any>,
+  collectionsToSync?: string[]
+): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
   try {
     const { data: sess } = await supabase.auth.getSession();
     if (!sess?.session?.user) return;
     const sanitized = sanitizeSnapshotForPersistence(snapshot);
 
-    for (const [collection, meta] of Object.entries(WORKSPACE_COLLECTION_MAP)) {
+    const targetCollections = collectionsToSync?.length
+      ? collectionsToSync
+      : Object.keys(WORKSPACE_COLLECTION_MAP);
+    for (const collection of targetCollections) {
+      if (!WORKSPACE_COLLECTION_MAP[collection]) continue;
       const list = sanitized[collection];
       if (!Array.isArray(list) || list.length === 0) continue;
       // Only upsert records updated or created recently, or small collections, to avoid flooding
