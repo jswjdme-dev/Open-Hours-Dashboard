@@ -11,6 +11,28 @@ import type { McpToolDefinition } from '../types.ts';
 import { STUDIO_ROLES, makeId, paginateList, todayIsoDate } from './common.ts';
 import { PermissionError, stripForbiddenClientPortalFields } from '../permissions.ts';
 
+function slugifyWebsitePreviewLabel(value: string): string {
+  const slug = String(value || '')
+    .normalize('NFKD')
+    .replace(/[\\u0300-\\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '');
+  return slug.length >= 3 ? slug : 'website';
+}
+
+function buildWebsitePreviewUrl(baseUrl: string, slug: string, token?: string): string {
+  const parsed = new URL(baseUrl);
+  if (parsed.protocol !== 'https:') {
+    throw new Error('The React template preview URL must use HTTPS.');
+  }
+  if (slug) return `${parsed.origin}/${encodeURIComponent(slug)}`;
+  if (token) return `${parsed.origin}/?p=${encodeURIComponent(token)}`;
+  throw new Error('Supabase did not return a preview slug or token.');
+}
+
 export const websiteStudioTools: McpToolDefinition[] = [
   {
     name: 'list_website_templates',
@@ -175,6 +197,136 @@ export const websiteStudioTools: McpToolDefinition[] = [
       };
       await store.upsertRecord('websiteProjects', proj);
       return proj;
+    },
+  },
+  {
+    name: 'create_website_preview_link',
+    title: 'Create Website Preview Link',
+    description: 'Creates a shareable hosted preview URL and unique slug for a saved React Website Studio project.',
+    moduleId: 'studio-projects',
+    actionType: 'write',
+    requiresStudioAccess: true,
+    allowedRoles: STUDIO_ROLES,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        projectId: { type: 'string', minLength: 1 },
+        slug: { type: 'string', minLength: 1, maxLength: 40 },
+        days: { type: 'integer', minimum: 1, maximum: 365 },
+      },
+      required: ['projectId'],
+      additionalProperties: false,
+    },
+    handler: async (args, { store }) => {
+      if (!store.createWebsitePreviewLink) {
+        throw new Error('Hosted preview creation is not available in this storage backend.');
+      }
+
+      const projects = await store.listCollection('websiteProjects');
+      const project = projects.find((item: any) =>
+        item.id === args.projectId && !item.archivedAt && !item.deletedAt
+      );
+      if (!project) {
+        throw new Error('Website project not found. Refresh the dashboard so its saved Website Studio data can sync to MCP, then retry.');
+      }
+
+      const templates = await store.listCollection('websiteTemplates');
+      const template = templates.find((item: any) =>
+        item.id === project.templateId || item.templateKey === project.templateKey
+      );
+      if (!template) throw new Error('The project template could not be found in Website Studio.');
+
+      if ((template.templateType || project.templateType) !== 'react') {
+        throw new Error('Hosted slug links are currently supported for React-configured website templates.');
+      }
+
+      const templatePreviewUrl = String(
+        template.previewUrl ||
+        template.manifest?.previewUrl ||
+        template.reactPreviewUrl ||
+        template.reactManifest?.previewUrl ||
+        ''
+      ).trim();
+      if (!templatePreviewUrl) throw new Error('The selected React template has no preview URL configured.');
+
+      const settings = await store.getSetting('website_studio_settings');
+      const allowedDomains = settings?.allowedPreviewDomains || DEFAULT_ALLOWED_PREVIEW_DOMAINS;
+      const urlCheck = validatePreviewUrl(templatePreviewUrl, allowedDomains);
+      if (!urlCheck.valid) throw new Error(urlCheck.error || 'The template preview URL is invalid.');
+      if (!urlCheck.isAllowedDomain) {
+        throw new Error(urlCheck.domainWarning || 'The template preview host is not on the Website Studio allowlist.');
+      }
+
+      const config = project.reactConfig && typeof project.reactConfig === 'object'
+        ? project.reactConfig
+        : (project.config && typeof project.config === 'object' ? project.config : {});
+      const label = String(
+        config?.details?.businessName ||
+        config?.details?.logoText ||
+        config?.details?.hero?.title ||
+        project.details?.businessName ||
+        project.title ||
+        ''
+      ).trim();
+      if (!label) throw new Error('The project needs a business name before a preview link can be created.');
+
+      const requestedSlug = String(args.slug || slugifyWebsitePreviewLabel(label)).trim().toLowerCase();
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(requestedSlug)) {
+        throw new Error('Slug may contain only lowercase letters, digits, and single hyphen separators.');
+      }
+
+      const days = Number(args.days ?? settings?.demoLifetimeDays ?? settings?.defaultExpiryDays ?? 60);
+      if (!Number.isInteger(days) || days < 1 || days > 365) {
+        throw new Error('Preview link lifetime must be a whole number between 1 and 365 days.');
+      }
+
+      if (store.listWebsitePreviewLinks) {
+        const existingLinks = await store.listWebsitePreviewLinks();
+        const activeLink = existingLinks.find((row: any) =>
+          String(row.label || '').trim().toLowerCase() === label.toLowerCase() &&
+          String(row.template_key || '') === String(template.id) &&
+          !row.deleted_at &&
+          !row.revoked_at &&
+          (!row.expires_at || new Date(row.expires_at).getTime() > Date.now()) &&
+          typeof row.slug === 'string' && row.slug.trim()
+        );
+        if (activeLink) {
+          return {
+            projectId: project.id,
+            projectTitle: project.title,
+            label,
+            templateKey: template.id,
+            slug: activeLink.slug,
+            previewUrl: buildWebsitePreviewUrl(templatePreviewUrl, activeLink.slug),
+            expiresAt: activeLink.expires_at,
+            reusedExistingLink: true,
+          };
+        }
+      }
+
+      const created = await store.createWebsitePreviewLink({
+        config,
+        label,
+        templateKey: template.id,
+        templatePreviewUrl,
+        days,
+        projectId: project.id,
+        slug: requestedSlug,
+      });
+      const payload = Array.isArray(created) ? created[0] : (created?.data || created);
+      const slug = String(payload?.slug || requestedSlug);
+      const token = typeof payload?.token === 'string' ? payload.token : '';
+      const previewUrl = buildWebsitePreviewUrl(templatePreviewUrl, slug, token);
+      return {
+        projectId: project.id,
+        projectTitle: project.title,
+        label,
+        templateKey: template.id,
+        slug,
+        previewUrl,
+        expiresAt: payload?.expires_at || payload?.expiresAt || null,
+        reusedExistingLink: false,
+      };
     },
   },
   {
