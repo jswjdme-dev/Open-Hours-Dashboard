@@ -18541,6 +18541,19 @@ export async function hydrateWorkspaceFromSupabase(): Promise<{
       applyHydratedWorkspaceSnapshot(res.snapshot, 'merge');
     }
     supabaseWriteThroughEnabled = true;
+
+    // Keep user-created Website Studio data durable across browsers and sign-ins.
+    // Demo seed templates are intentionally excluded; remote records are merged above
+    // and this additive sync never deletes records from Supabase.
+    const studioSnapshot = getFullWorkspaceSnapshotForSync();
+    await mod.pushSnapshotToSupabaseBackground(
+      {
+        websiteTemplates: studioSnapshot.websiteTemplates.filter((item: WebsiteTemplate) => !item.isDemo),
+        templateSources: studioSnapshot.templateSources.filter((item: TemplateSource) => !item.archivedAt),
+      },
+      ['websiteTemplates', 'templateSources']
+    );
+
     return { connected: res.connected, loadedCollections: res.loadedCollections };
   } catch {
     return { connected: false, loadedCollections: 0 };
