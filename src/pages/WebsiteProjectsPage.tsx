@@ -154,6 +154,18 @@ interface WebsiteProjectsPageProps {
   onOpenClientWorkspace?: (clientId: string, clientName: string) => void;
 }
 
+function slugifyWebsitePreviewLabel(value: string): string {
+  const slug = String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40)
+    .replace(/-+$/g, '');
+  return slug.length >= 3 ? slug : 'website';
+}
+
 function resolveSingleWebsiteBusinessLabel(opts: {
   reactDetailsBusinessName?: unknown;
   reactDetailsLogoText?: unknown;
@@ -1069,6 +1081,7 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
                 templatePreviewUrl,
                 days: studioSettings.demoLifetimeDays ?? 60,
                 projectId: saved.id,
+                slug: slugifyWebsitePreviewLabel(previewLabel),
               }, 'Admin');
               previewNotice = createdLink.slug
                 ? ` Hosted preview created: /${createdLink.slug}.`
