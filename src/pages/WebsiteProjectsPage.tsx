@@ -25,6 +25,7 @@ import {
   getWebsiteProjects,
   getWebsiteProjectById,
   saveWebsiteProject,
+  createWebsitePreviewLink,
   duplicateWebsiteProject,
   softDeleteWebsiteProject,
   listWebsitePreviewLinks,
@@ -1032,7 +1033,58 @@ export const WebsiteProjectsPage: React.FC<WebsiteProjectsPageProps> = ({
         },
       });
       setActiveProject(saved);
-      showToast('Project saved as Draft.');
+
+      // A React draft needs a hosted preview URL (and its generated slug) as well
+      // as the local project record. Create one on first save, but do not create
+      // duplicates when an active link already exists for this template + label.
+      let previewNotice = '';
+      if (isReact && selectedTemplate) {
+        const templatePreviewUrl = selectedTemplate.previewUrl || selectedTemplate.manifest?.previewUrl || '';
+        if (templatePreviewUrl) {
+          const previewLabel = resolveSingleWebsiteBusinessLabel({
+            reactDetailsBusinessName:
+              outboundReactConfig?.details?.businessName ?? reactConfig?.details?.businessName,
+            reactDetailsLogoText:
+              outboundReactConfig?.details?.logoText ?? reactConfig?.details?.logoText,
+            detailsBusinessName: businessName,
+            formTitle,
+            projectTitle: saved.title,
+          });
+          try {
+            const existingLinks = await listWebsitePreviewLinks({
+              templateKey: selectedTemplate.id,
+              labels: [previewLabel],
+              templatePreviewUrl,
+            });
+            const activeLink = existingLinks.find((link) => link.status === 'Active');
+            if (activeLink) {
+              previewNotice = activeLink.slug
+                ? ` Hosted preview slug /${activeLink.slug} is already active.`
+                : ' A hosted preview link is already active.';
+            } else {
+              const createdLink = await createWebsitePreviewLink({
+                config: outboundReactConfig,
+                label: previewLabel,
+                templateKey: selectedTemplate.id,
+                templatePreviewUrl,
+                days: studioSettings.demoLifetimeDays ?? 60,
+                projectId: saved.id,
+              }, 'Admin');
+              previewNotice = createdLink.slug
+                ? ` Hosted preview created: /${createdLink.slug}.`
+                : ' Hosted preview link created.';
+            }
+            setPreviewLinksRefreshKey((key) => key + 1);
+          } catch (previewError: any) {
+            console.error('Project saved, but automatic hosted preview creation failed:', previewError);
+            previewNotice = ' The draft was saved, but its hosted preview slug could not be created. Use Create preview link to retry.';
+          }
+        } else {
+          previewNotice = ' The React template has no hosted preview URL configured, so no slug was created.';
+        }
+      }
+
+      showToast(`Project saved as Draft.${previewNotice}`);
       await loadData(true);
       return true;
     } catch (err: any) {
