@@ -18550,8 +18550,9 @@ export async function hydrateWorkspaceFromSupabase(): Promise<{
       {
         websiteTemplates: studioSnapshot.websiteTemplates.filter((item: WebsiteTemplate) => !item.isDemo),
         templateSources: studioSnapshot.templateSources.filter((item: TemplateSource) => !item.archivedAt),
+        websiteProjects: studioSnapshot.websiteProjects.filter((item: WebsiteProject) => !item.isDemo),
       },
-      ['websiteTemplates', 'templateSources']
+      ['websiteTemplates', 'templateSources', 'websiteProjects']
     );
 
     return { connected: res.connected, loadedCollections: res.loadedCollections };
