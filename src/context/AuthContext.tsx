@@ -4,7 +4,6 @@ import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.ts';
 import { Role } from '../types/index.ts';
 import { normalizeRole } from '../config/navigation.ts';
 import {
-  clearAllDataStores,
   hydrateWorkspaceFromSupabase,
   setSupabaseWriteThroughEnabled,
 } from '../data/repo.ts';
@@ -110,7 +109,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (!prof) {
             // No active profile row or inactive
             await supabase?.auth.signOut();
-            clearAllDataStores();
             if (isMounted) {
               setSession(null);
               setUser(null);
@@ -143,7 +141,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const prof = await fetchProfile(newSession.user.id);
           if (!prof) {
             await supabase?.auth.signOut();
-            clearAllDataStores();
             if (isMounted) {
               setSession(null);
               setUser(null);
@@ -199,7 +196,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const prof = await fetchProfile(data.user.id);
         if (!prof) {
           await supabase.auth.signOut();
-          clearAllDataStores();
           const noAccessErr = 'No access: Your account does not have an active profile or has been deactivated.';
           setError(noAccessErr);
           return { success: false, error: noAccessErr };
@@ -243,7 +239,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     // Disable write-through before clearing stores on sign-out
     setSupabaseWriteThroughEnabled(false);
-    clearAllDataStores();
 
     setUser(null);
     setProfile(null);
