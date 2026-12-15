@@ -51,7 +51,10 @@ export const partnershipProposalTools: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: async (args, { actor, store }) => {
-      const partners = (await store.listCollection('partners')) as Partner[];
+      const [partners, clients] = await Promise.all([
+        store.listCollection('partners') as Promise<Partner[]>,
+        store.listCollection('clients') as Promise<Client[]>,
+      ]);
       const q = args.search ? String(args.search).toLowerCase() : '';
       const filtered = partners.filter((p) => {
         if (actor.role === 'Partner' && p.id !== actor.partnerId) return false;
@@ -61,7 +64,12 @@ export const partnershipProposalTools: McpToolDefinition[] = [
         return true;
       });
       return paginateList(
-        filtered.map((p) => redactPartnerForActor(p, actor)),
+        filtered.map((p) => {
+          const referralsCount = clients.filter(
+            (c) => !c.archivedAt && (c.sourcePartnerId === p.id || c.source === p.name)
+          ).length;
+          return redactPartnerForActor({ ...p, referralsCount }, actor);
+        }),
         args.limit,
         args.offset
       );
@@ -98,16 +106,19 @@ export const partnershipProposalTools: McpToolDefinition[] = [
       const partner = partners.find((p) => p.id === args.partnerId);
       if (!partner) throw new Error(`Partner "${args.partnerId}" not found.`);
 
+      const referredClients = clients.filter(
+        (c) => !c.archivedAt && (c.sourcePartnerId === partner.id || c.source === partner.name)
+      );
+      const partnerWithDerivedCount = { ...partner, referralsCount: referredClients.length };
+
       const earnings = canSeeFinance(actor)
         ? computePartnerEarnings(partner, clients, payments, timeEntries, teamMembers)
         : null;
 
       return {
-        partner: redactPartnerForActor(partner, actor),
+        partner: redactPartnerForActor(partnerWithDerivedCount, actor),
         earnings,
-        referredClients: clients
-          .filter((c) => c.sourcePartnerId === partner.id && !c.archivedAt)
-          .map((c) => redactClientForActor(c, actor)),
+        referredClients: referredClients.map((c) => redactClientForActor(c, actor)),
         activities: activities.filter((a: any) => a.partnerId === partner.id),
       };
     },
