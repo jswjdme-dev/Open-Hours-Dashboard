@@ -105,7 +105,7 @@ async function handleJsonRpcMessage(
       {
         protocolVersion: '2025-03-26',
         capabilities: {
-          tools: { listChanged: false },
+          tools: { listChanged: true },
           resources: { subscribe: false, listChanged: false },
         },
         serverInfo: {
@@ -384,7 +384,14 @@ export function createMcpFetchHandler(config: McpAppConfig): (req: Request) => P
         const stream = new ReadableStream({
           start(controller) {
             const encoder = new TextEncoder();
+            const notification = {
+              jsonrpc: '2.0',
+              method: 'notifications/tools/list_changed',
+            };
             controller.enqueue(encoder.encode(': Open Hours MCP Streamable HTTP connected\n\n'));
+            // Emit a manifest refresh hint on each authenticated event-stream connection.
+            // This lets clients re-fetch tools/list after an Edge Function deployment.
+            controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(notification)}\n\n`));
           },
         });
         return new Response(stream, {
