@@ -12735,8 +12735,15 @@ export async function getApplicationById(id: string): Promise<Application | null
 }
 
 export async function getApplicationByToken(token: string): Promise<ApplicationPublicStatus | null> {
-  await delay(80);
   if (!token || token.trim().length === 0) return null;
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase.functions.invoke('public-applications', {
+      body: { action: 'status', token: token.trim() },
+    });
+    if (error) throw new Error(error.message || 'Unable to load application status.');
+    return data?.application || null;
+  }
+  await delay(80);
   const found = applicationsStore.find((a) => a.token === token.trim());
   if (!found) return null;
 
@@ -12775,7 +12782,36 @@ export async function submitPublicApplication(params: {
   source?: string;
   referralCode?: string;
   honeypot?: string;
+  consent?: boolean;
 }): Promise<{ token: string; referenceCode: string }> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase.functions.invoke('public-applications', {
+      body: {
+        action: 'submit',
+        businessName: params.businessName,
+        contactName: params.contactName,
+        email: params.email,
+        phone: params.phone,
+        niche: params.niche,
+        country: params.country,
+        currentWebsite: params.currentWebsite,
+        needs: params.needs,
+        source: params.source,
+        referralCode: params.referralCode,
+        honeypot: params.honeypot,
+        consent: params.consent === true,
+      },
+    });
+    if (error) {
+      const detail = (error as any)?.context?.json?.error;
+      throw new Error(detail || error.message || 'Failed to submit application.');
+    }
+    if (!data?.token || !data?.referenceCode) {
+      throw new Error('The application service returned an incomplete response. Please try again.');
+    }
+    return { token: data.token, referenceCode: data.referenceCode };
+  }
+
   await delay(120);
 
   // 1. Silent Honeypot rejection: if bot filled honeypot field, return dummy response without storing
