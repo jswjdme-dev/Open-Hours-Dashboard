@@ -6,6 +6,7 @@ import {
   submitPublicApplication,
 } from '../data/repo.ts';
 import { ApplicationPageSettings, ApplicationPublicStatus } from '../types/index.ts';
+import { isSupabaseConfigured } from '../lib/supabaseClient.ts';
 import {
   CheckCircle2,
   Clock,
@@ -198,6 +199,7 @@ export const PublicApplyPage: React.FC<PublicApplyPageProps> = ({
         source: sourceParam,
         referralCode: referralParam || undefined,
         honeypot: honeypot.trim() || undefined,
+        consent,
       });
 
       setSubmittedData(res);
@@ -230,10 +232,11 @@ export const PublicApplyPage: React.FC<PublicApplyPageProps> = ({
 
   return (
     <div className="min-h-screen bg-[#F8F9FB] flex flex-col justify-between selection:bg-[#FCE9ED] selection:text-[#D92D50]">
-      {/* Top Test Mode Banner */}
-      <div className="w-full bg-[#FFF4E5] border-b border-[#FEE4C2] px-4 py-2.5 text-center text-xs font-medium text-[#B54708]">
-        <span>Test mode: submissions are stored on this device only.</span>
-      </div>
+      {!isSupabaseConfigured && (
+        <div className="w-full bg-[#FFF4E5] border-b border-[#FEE4C2] px-4 py-2.5 text-center text-xs font-medium text-[#B54708]">
+          <span>Local preview mode: submissions are stored only in this browser.</span>
+        </div>
+      )}
 
       {/* Main Container */}
       <div className="w-full max-w-2xl mx-auto px-4 py-10 sm:py-14 flex-1 flex flex-col justify-center">
