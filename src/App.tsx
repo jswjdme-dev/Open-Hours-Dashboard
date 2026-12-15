@@ -648,9 +648,27 @@ export default function App() {
     return <SignInPage authError={authError} />;
   }
 
-  // 4. Role-based landing: Client lands strictly in Client Portal only
+  // 4. Role-based landing: Client lands strictly in their assigned Client Portal.
+  // Never fall back to a demo entity when the profile has no linked client ID.
   if (effectiveRole === 'Client') {
-    const clientId = profile.client_id || profile.target_entity_id || 'client_01';
+    const clientId = profile.client_id || profile.target_entity_id;
+    if (!clientId) {
+      return (
+        <main
+          role="alert"
+          className="min-h-screen bg-[#F5F6F8] flex items-center justify-center p-6"
+        >
+          <section className="w-full max-w-lg bg-white border border-[#E4E7EC] rounded-2xl p-8 text-center shadow-sm">
+            <ShieldAlert className="w-10 h-10 text-[#D92D50] mx-auto mb-4" />
+            <h1 className="text-xl font-semibold text-[#101828] mb-2">Client portal access not assigned</h1>
+            <p className="text-sm leading-6 text-[#667085]">
+              Your account is signed in, but it is not linked to a client record yet.
+              Please contact your Open Hours administrator to finish setting up your portal access.
+            </p>
+          </section>
+        </main>
+      );
+    }
     return (
       <ClientPortalPreview
         clientId={clientId}
@@ -660,9 +678,27 @@ export default function App() {
     );
   }
 
-  // 5. Role-based landing: Partner lands strictly in Partner Portal only
+  // 5. Role-based landing: Partner lands strictly in their assigned Partner Portal.
+  // Never fall back to a demo entity when the profile has no linked partner ID.
   if (effectiveRole === 'Partner') {
-    const partnerId = profile.partner_id || profile.target_entity_id || 'part_01';
+    const partnerId = profile.partner_id || profile.target_entity_id;
+    if (!partnerId) {
+      return (
+        <main
+          role="alert"
+          className="min-h-screen bg-[#F5F6F8] flex items-center justify-center p-6"
+        >
+          <section className="w-full max-w-lg bg-white border border-[#E4E7EC] rounded-2xl p-8 text-center shadow-sm">
+            <ShieldAlert className="w-10 h-10 text-[#D92D50] mx-auto mb-4" />
+            <h1 className="text-xl font-semibold text-[#101828] mb-2">Partner portal access not assigned</h1>
+            <p className="text-sm leading-6 text-[#667085]">
+              Your account is signed in, but it is not linked to a partner record yet.
+              Please contact your Open Hours administrator to finish setting up your portal access.
+            </p>
+          </section>
+        </main>
+      );
+    }
     return (
       <PartnerPortalView
         partnerId={partnerId}
