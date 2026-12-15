@@ -4195,6 +4195,8 @@ export async function getPartners(): Promise<Partner[]> {
   // Ensure migration defaults for existing partners: portal = "No portal", visibility = No
   return partnersStore.map((p) => ({
     ...p,
+    // Derive referrals from linked clients; the stored counter can become stale.
+    referralsCount: clientsStore.filter((c) => !c.archivedAt && (c.sourcePartnerId === p.id || c.source === p.name)).length,
     portalType: p.portalType || 'No portal',
     clientVisibility: p.clientVisibility || {
       enabled: false,
@@ -4223,6 +4225,8 @@ export async function getPartnerById(id: string): Promise<Partner | null> {
   if (!found) return null;
   return {
     ...found,
+    // Derive referrals from linked clients; the stored counter can become stale.
+    referralsCount: clientsStore.filter((c) => !c.archivedAt && (c.sourcePartnerId === found.id || c.source === found.name)).length,
     portalType: found.portalType || 'No portal',
     clientVisibility: found.clientVisibility || {
       enabled: false,
