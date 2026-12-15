@@ -111,11 +111,11 @@ Deno.serve(async (request: Request) => {
       introText: typeof stored.introText === "string"
         ? stored.introText.trim().slice(0, 1000)
         : "Apply to work with Open Hours. We design, build, and support high-performing websites and digital systems for independent businesses.",
-      privacyUrl: privacyUrl.startsWith("/") || /^https?:\\/\\//i.test(privacyUrl) ? privacyUrl : "/privacy",
+      privacyUrl: privacyUrl.startsWith("/") || privacyUrl.startsWith("https://") || privacyUrl.startsWith("http://") ? privacyUrl : "/privacy",
       confirmationText: typeof stored.confirmationText === "string"
         ? stored.confirmationText.trim().slice(0, 1000)
         : "Thank you. Open Hours will verify your details and contact you soon.",
-      websiteUrl: /^https?:\\/\\//i.test(websiteUrl) ? websiteUrl : "https://openhours.example.com",
+      websiteUrl: websiteUrl.startsWith("https://") || websiteUrl.startsWith("http://") ? websiteUrl : "https://openhours.example.com",
     };
     return jsonResponse({ settings });
   }
