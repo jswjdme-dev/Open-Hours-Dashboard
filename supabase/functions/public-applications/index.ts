@@ -77,7 +77,7 @@ Deno.serve(async (request: Request) => {
   }
 
   const action = payload.action;
-  if (action !== "submit" && action !== "status") {
+  if (action !== "submit" && action !== "status" && action !== "settings") {
     return jsonResponse({ error: "Unsupported application action." }, 400);
   }
 
@@ -91,6 +91,34 @@ Deno.serve(async (request: Request) => {
   const admin = createClient(supabaseUrl, serviceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
   });
+
+  if (action === "settings") {
+    const { data: settingsRow, error: settingsError } = await admin
+      .from("workspace_settings")
+      .select("data")
+      .eq("key", "application_settings")
+      .maybeSingle();
+    if (settingsError) {
+      console.error("Public application settings lookup failed:", settingsError.message);
+      return jsonResponse({ error: "Unable to load application settings." }, 500);
+    }
+
+    const stored = settingsRow?.data && typeof settingsRow.data === "object" ? settingsRow.data : {};
+    const privacyUrl = cleanText(stored.privacyUrl, 300);
+    const websiteUrl = cleanText(stored.websiteUrl, 300);
+    const settings = {
+      formEnabled: stored.formEnabled !== false,
+      introText: typeof stored.introText === "string"
+        ? stored.introText.trim().slice(0, 1000)
+        : "Apply to work with Open Hours. We design, build, and support high-performing websites and digital systems for independent businesses.",
+      privacyUrl: privacyUrl.startsWith("/") || privacyUrl.startsWith("https://") || privacyUrl.startsWith("http://") ? privacyUrl : "/privacy",
+      confirmationText: typeof stored.confirmationText === "string"
+        ? stored.confirmationText.trim().slice(0, 1000)
+        : "Thank you. Open Hours will verify your details and contact you soon.",
+      websiteUrl: websiteUrl.startsWith("https://") || websiteUrl.startsWith("http://") ? websiteUrl : "https://openhours.example.com",
+    };
+    return jsonResponse({ settings });
+  }
 
   if (action === "status") {
     const token = cleanText(payload.token, 100);
@@ -117,6 +145,19 @@ Deno.serve(async (request: Request) => {
       token: `app_tok_${makeHexToken(32)}`,
       referenceCode: `APP-${new Date().getFullYear()}-0000`,
     });
+  }
+
+  const { data: settingsRow, error: settingsError } = await admin
+    .from("workspace_settings")
+    .select("data")
+    .eq("key", "application_settings")
+    .maybeSingle();
+  if (settingsError) {
+    console.error("Application submission settings check failed:", settingsError.message);
+    return jsonResponse({ error: "Unable to verify whether applications are open. Please try again." }, 503);
+  }
+  if (settingsRow?.data && settingsRow.data.formEnabled === false) {
+    return jsonResponse({ error: "Applications are currently closed." }, 403);
   }
 
   const businessName = cleanText(payload.businessName, 120);

@@ -56,6 +56,7 @@ export const PublicApplyPage: React.FC<PublicApplyPageProps> = ({
       'Thank you. Open Hours will verify your details and contact you soon.',
   });
   const [loadingSettings, setLoadingSettings] = useState(true);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   // Status view state
   const [statusData, setStatusData] = useState<ApplicationPublicStatus | null>(null);
@@ -111,7 +112,11 @@ export const PublicApplyPage: React.FC<PublicApplyPageProps> = ({
         }
       })
       .catch(() => {
-        if (mounted) setLoadingSettings(false);
+        if (mounted) {
+          setSettingsError('The application form is temporarily unavailable. Please try again later.');
+          setSettings({ formEnabled: false, introText: '', privacyUrl: '/privacy', confirmationText: '' });
+          setLoadingSettings(false);
+        }
       });
     return () => {
       mounted = false;
@@ -259,7 +264,7 @@ export const PublicApplyPage: React.FC<PublicApplyPageProps> = ({
         </div>
 
         {/* CONDITION 1: Applications are closed */}
-        {!loadingSettings && !settings.formEnabled && !tokenFromUrl && (
+        {!loadingSettings && !settingsError && !settings.formEnabled && !tokenFromUrl && (
           <div className="bg-white rounded-[20px] p-8 sm:p-10 border border-[#ECEEF2] text-center shadow-xs space-y-4">
             <div className="w-12 h-12 rounded-full bg-[#F2F4F7] text-[#667085] flex items-center justify-center mx-auto">
               <Clock size={22} />
@@ -268,6 +273,18 @@ export const PublicApplyPage: React.FC<PublicApplyPageProps> = ({
             <p className="text-[14px] text-[#667085] max-w-md mx-auto leading-relaxed">
               We are currently at capacity for new website delivery cycles. Please check
               back later or contact our team directly for private reservations.
+            </p>
+          </div>
+        )}
+
+        {!loadingSettings && settingsError && !tokenFromUrl && (
+          <div className="bg-white rounded-[20px] p-8 sm:p-10 border border-[#ECEEF2] text-center shadow-xs space-y-4">
+            <div className="w-12 h-12 rounded-full bg-[#FFF4E5] text-[#B54708] flex items-center justify-center mx-auto border border-[#FEE4C2]">
+              <AlertCircle size={22} />
+            </div>
+            <h2 className="text-[18px] font-bold text-[#101828]">Application form unavailable</h2>
+            <p className="text-[14px] text-[#667085] max-w-md mx-auto leading-relaxed">
+              {settingsError}
             </p>
           </div>
         )}
@@ -412,7 +429,7 @@ export const PublicApplyPage: React.FC<PublicApplyPageProps> = ({
         )}
 
         {/* CONDITION 4: APPLICATION FORM */}
-        {!tokenFromUrl && !submittedData && settings.formEnabled && (
+        {!tokenFromUrl && !submittedData && !settingsError && !loadingSettings && settings.formEnabled && (
           <form
             onSubmit={handleSubmit}
             className="bg-white rounded-[20px] p-6 sm:p-8 border border-[#ECEEF2] shadow-xs space-y-5"
