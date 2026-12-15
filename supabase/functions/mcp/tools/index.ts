@@ -8,6 +8,7 @@ import { clientsDeliveryTools } from './clientsDeliveryTools.ts';
 import { reportsPortalReferralsTools } from './reportsPortalReferralsTools.ts';
 import { websiteStudioTools } from './websiteStudioTools.ts';
 import { financeTeamGovernanceTools } from './financeTeamGovernanceTools.ts';
+import { portalAccountTools } from './portalAccountTools.ts';
 
 export const ALL_MCP_TOOLS: McpToolDefinition[] = [
   ...identityAndOverviewTools,
@@ -19,6 +20,7 @@ export const ALL_MCP_TOOLS: McpToolDefinition[] = [
   ...reportsPortalReferralsTools,
   ...websiteStudioTools,
   ...financeTeamGovernanceTools,
+  ...portalAccountTools,
 ];
 
 export const MCP_TOOL_MAP = new Map<string, McpToolDefinition>(
