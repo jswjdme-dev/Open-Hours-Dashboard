@@ -50,7 +50,7 @@ export const portalAccountTools: McpToolDefinition[] = [{
     const entityId = String(args.entityId).trim();
     const email = String(args.email).trim().toLowerCase();
     const displayName = String(args.displayName).trim();
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Enter a valid email address.');
     let entity: Client | Partner | undefined;
     if (role === 'Client') {
       const clients = await store.listCollection('clients') as Client[];
@@ -80,13 +80,19 @@ export const portalAccountTools: McpToolDefinition[] = [{
       await authAdminClient.auth.admin.deleteUser(created.user.id);
       throw new Error('Profile linking failed; the new Auth user was rolled back: ' + profileError.message);
     }
-    if (role === 'Client') {
-      const client = entity as Client;
-      await store.upsertRecord('clients', { ...client, portalUserEmail: email });
-    } else {
-      const partner = entity as Partner;
-      const channels = (partner.contactChannels || []).filter((item: any) => item.type !== 'Email');
-      await store.upsertRecord('partners', { ...partner, email, contactChannels: [...channels, { type: 'Email', value: email }] });
+    try {
+      if (role === 'Client') {
+        const client = entity as Client;
+        await store.upsertRecord('clients', { ...client, portalUserEmail: email });
+      } else {
+        const partner = entity as Partner;
+        const channels = (partner.contactChannels || []).filter((item: any) => item.type !== 'Email');
+        await store.upsertRecord('partners', { ...partner, email, contactChannels: [...channels, { type: 'Email', value: email }] });
+      }
+    } catch (entityUpdateError: any) {
+      await authAdminClient.from('profiles').delete().eq('id', created.user.id);
+      await authAdminClient.auth.admin.deleteUser(created.user.id);
+      throw new Error('Portal user creation was rolled back because the dashboard entity could not be updated: ' + (entityUpdateError?.message || String(entityUpdateError)));
     }
     return {
       success: true, userId: created.user.id, role, entityId,
