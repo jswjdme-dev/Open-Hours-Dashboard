@@ -12694,6 +12694,18 @@ export async function checkAndCreateTenureReminderTasks(
 // ==========================================
 
 export async function getApplicationSettings(): Promise<ApplicationPageSettings> {
+  if (isSupabaseConfigured && supabase) {
+    const { data, error } = await supabase.functions.invoke('public-applications', {
+      body: { action: 'settings' },
+    });
+    if (error) throw new Error(error.message || 'Unable to load application settings.');
+    const remoteSettings = data?.settings;
+    if (!remoteSettings || typeof remoteSettings !== 'object') {
+      throw new Error('The application settings service returned an invalid response.');
+    }
+    applicationSettingsStore = { ...initialApplicationSettingsSeed, ...remoteSettings };
+    return { ...applicationSettingsStore };
+  }
   await delay(40);
   return { ...applicationSettingsStore };
 }
@@ -12703,11 +12715,28 @@ export async function updateApplicationSettings(
   actorName: string = 'Admin'
 ): Promise<ApplicationPageSettings> {
   await delay(80);
-  applicationSettingsStore = {
-    ...applicationSettingsStore,
-    ...updates,
-  };
+  const current = isSupabaseConfigured && supabase
+    ? await getApplicationSettings()
+    : { ...applicationSettingsStore };
+  const next: ApplicationPageSettings = { ...current, ...updates };
 
+  if (isSupabaseConfigured && supabase) {
+    const { data: authData, error: authError } = await supabase.auth.getUser();
+    if (authError || !authData.user) {
+      throw new Error('An authenticated dashboard session is required to update application settings.');
+    }
+    const { error } = await supabase.from('workspace_settings').upsert({
+      key: 'application_settings',
+      updated_by: authData.user.id,
+      updated_at: new Date().toISOString(),
+      data: next,
+    }, { onConflict: 'key' });
+    if (error) {
+      throw new Error(`Unable to save public application settings: ${error.message}`);
+    }
+  }
+
+  applicationSettingsStore = next;
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}_app_settings`,
     leadId: 'settings',
