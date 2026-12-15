@@ -4,11 +4,13 @@ import type {
   Lead,
   LeadStage,
   Project,
+  SuppressionEntry,
 } from '../_shared/types.ts';
 import {
   calculateLeadScore,
   CLINIC_ONBOARDING_REQUESTS_TEMPLATE,
   validateStageTransition,
+  checkIsSuppressed,
 } from '../_shared/logic.ts';
 import type { McpToolDefinition } from '../types.ts';
 import {
@@ -110,7 +112,7 @@ export const salesCrmTools: McpToolDefinition[] = [
   {
     name: 'create_lead',
     title: 'Create Lead',
-    description: 'Creates a new prospect lead, computes 7-criteria lead score and band via calculateLeadScore, and logs creation activity.',
+    description: 'Creates a new prospect lead with duplicate and suppression-list guards, computes the 7-criteria score, and logs creation activity.',
     moduleId: 'leads',
     actionType: 'write',
     allowedRoles: SALES_WRITE_ROLES,
@@ -159,6 +161,44 @@ export const salesCrmTools: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: async (args, { actor, store }) => {
+      const [existingLeads, suppressionList] = await Promise.all([
+        store.listCollection('leads') as Promise<Lead[]>,
+        store.listCollection('suppression') as Promise<SuppressionEntry[]>,
+      ]);
+
+      const candidateChannels = [args.email, args.phone]
+        .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        .map((value) => value.trim().toLowerCase());
+
+      // Suppression checks must run before any lead record is written.
+      for (const contactValue of candidateChannels) {
+        const supCheck = checkIsSuppressed(contactValue, suppressionList);
+        if (supCheck.suppressed) {
+          throw new Error(
+            `BLOCKED BY SUPPRESSION LIST: "${contactValue}" matches "${supCheck.matchedEntry?.contactValue}" (${supCheck.matchedEntry?.reason}). Lead creation blocked.`
+          );
+        }
+      }
+
+      const cleanBusinessName = String(args.businessName).trim().toLowerCase();
+      const cleanCity = String(args.city).trim().toLowerCase();
+      const duplicate = existingLeads.find((existing) => {
+        if (existing.archivedAt) return false;
+        const sameBusinessAndCity =
+          existing.businessName.trim().toLowerCase() === cleanBusinessName &&
+          existing.city.trim().toLowerCase() === cleanCity;
+        const sameContactChannel = (existing.channels || []).some((channel) =>
+          candidateChannels.includes(String(channel.value || '').trim().toLowerCase())
+        );
+        return sameBusinessAndCity || sameContactChannel;
+      });
+
+      if (duplicate) {
+        throw new Error(
+          `Duplicate detected: Practice "${duplicate.businessName}" in ${duplicate.city} or one of its contact channels already exists.`
+        );
+      }
+
       const criteria = {
         privateServices: args.scoreCriteria?.privateServices ?? 1,
         googleReviews: args.scoreCriteria?.googleReviews ?? 1,
