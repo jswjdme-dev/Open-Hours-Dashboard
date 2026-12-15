@@ -1,4 +1,5 @@
 import type { McpActor, McpBackendStore } from './types.ts';
+import { createClient } from '@supabase/supabase-js';
 import { buildCorsHeaders } from './cors.ts';
 import { withOAuthProtectedResource } from './oauthMetadata.ts';
 import { withSupabase } from './auth.ts';
@@ -18,6 +19,7 @@ import {
 export interface McpAppConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
+  supabaseServiceRoleKey?: string;
   publicResourceUrl?: string;
   allowedOriginsEnv?: string;
   customVerifier?: (token: string, req: Request) => Promise<McpActor | null>;
@@ -80,7 +82,8 @@ async function handleJsonRpcMessage(
   req: Request,
   actor: McpActor,
   store: McpBackendStore,
-  cors: Record<string, string>
+  cors: Record<string, string>,
+  authAdminClient: any
 ): Promise<Response> {
   const { id, method, params } = msg;
 
@@ -232,6 +235,7 @@ async function handleJsonRpcMessage(
                   store,
                   idempotencyKey,
                   confirmationService,
+                  authAdminClient,
                 })
             )
           : {
@@ -240,6 +244,7 @@ async function handleJsonRpcMessage(
                 store,
                 idempotencyKey,
                 confirmationService,
+                authAdminClient,
               }),
               replayed: false,
             };
@@ -349,6 +354,13 @@ async function handleJsonRpcMessage(
  * RFC 9728 OAuth 2.1 metadata discovery and user-scoped Supabase Auth.
  */
 export function createMcpFetchHandler(config: McpAppConfig): (req: Request) => Promise<Response> {
+  // The service-role client stays inside the Edge Function runtime and is only exposed to Admin-only tools.
+  const authAdminClient = config.supabaseServiceRoleKey
+    ? createClient(config.supabaseUrl, config.supabaseServiceRoleKey, {
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      })
+    : null;
+
   const authedHandler = withSupabase(
     {
       auth: 'user',
@@ -399,7 +411,7 @@ export function createMcpFetchHandler(config: McpAppConfig): (req: Request) => P
 
       if (Array.isArray(body)) {
         const responses = await Promise.all(
-          body.map((item) => handleJsonRpcMessage(item, req, authCtx.actor, store, cors))
+          body.map((item) => handleJsonRpcMessage(item, req, authCtx.actor, store, cors, authAdminClient))
         );
         const payloads = await Promise.all(
           responses
@@ -415,7 +427,7 @@ export function createMcpFetchHandler(config: McpAppConfig): (req: Request) => P
         });
       }
 
-      return await handleJsonRpcMessage(body, req, authCtx.actor, store, cors);
+      return await handleJsonRpcMessage(body, req, authCtx.actor, store, cors, authAdminClient);
     }
   );
 
