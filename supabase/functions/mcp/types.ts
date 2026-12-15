@@ -61,6 +61,7 @@ export interface McpToolExecutionContext {
   store: McpBackendStore;
   idempotencyKey?: string;
   confirmationService: ConfirmationService;
+  authAdminClient?: any;
 }
 
 export interface ConfirmationRecord {
