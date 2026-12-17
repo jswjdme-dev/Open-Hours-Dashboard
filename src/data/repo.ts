@@ -9127,7 +9127,7 @@ export async function updateOwnAvatar(
   actorRole = 'Member'
 ): Promise<TeamMemberProfile> {
   await delay(120);
-  const target = teamMembersStore.find((m) => m.id === memberId);
+  const target = await getTeamMemberById(memberId);
   if (!target) {
     throw new Error(`Team member "${memberId}" not found.`);
   }
@@ -9137,7 +9137,14 @@ export async function updateOwnAvatar(
     throw new Error('Permission denied: You can only update your own profile photo.');
   }
 
-  target.avatarDataUrl = dataUrl || null;
+  const updated = { ...target, avatarDataUrl: dataUrl || null };
+  if (isSupabaseConfigured && supabase) {
+    await upsertCanonicalTeamMember(supabase, updated);
+  }
+
+  const idx = teamMembersStore.findIndex((m) => m.id === memberId);
+  if (idx >= 0) teamMembersStore[idx] = updated;
+  else teamMembersStore.unshift(updated);
 
   // Audit entry
   leadActivitiesStore.unshift({
@@ -9145,8 +9152,8 @@ export async function updateOwnAvatar(
     leadId: 'team',
     type: 'note',
     text: dataUrl
-      ? `Profile photo updated for ${target.name} (${target.id}) by ${actorMemberId === memberId ? 'self' : actorRole}.`
-      : `Profile photo removed for ${target.name} (${target.id}) by ${actorMemberId === memberId ? 'self' : actorRole}.`,
+      ? `Profile photo updated for ${updated.name} (${updated.id}) by ${actorMemberId === memberId ? 'self' : actorRole}.`
+      : `Profile photo removed for ${updated.name} (${updated.id}) by ${actorMemberId === memberId ? 'self' : actorRole}.`,
     createdAt: new Date().toLocaleString(),
     createdBy: actorMemberId,
   });
@@ -9162,7 +9169,7 @@ export async function updateOwnAvatar(
     );
   }
 
-  return { ...target };
+  return { ...updated };
 }
 
 export async function deactivateTeamMember(id: string): Promise<boolean> {
