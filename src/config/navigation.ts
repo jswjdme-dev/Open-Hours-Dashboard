@@ -505,9 +505,6 @@ export function canAccessView(
         item.id === 'settings' &&
         (viewId === 'settings-sequence' ||
           viewId === 'settings-suppression' ||
-          viewId === 'settings-backup' ||
-          viewId === 'settings-audit' ||
-          viewId === 'settings-consistency' ||
           viewId === 'settings-referral' ||
           viewId === 'referral-programme' ||
           viewId === 'settings-packages' ||
