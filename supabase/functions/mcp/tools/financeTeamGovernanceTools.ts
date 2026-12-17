@@ -28,7 +28,7 @@ import {
  * Keeps MCP role changes aligned with the Team Members UI role presets.
  * A role change must never inherit the previous role's broader permissions.
  */
-function getTeamMemberRolePermissionDefaults(role: string): Record<string, any> {
+function getTeamMemberRolePermissionDefaults(role: string): TeamMemberProfile['permissions'] {
   const allNavKeys = [
     'overview',
     'reports-growth',
@@ -73,7 +73,7 @@ function getTeamMemberRolePermissionDefaults(role: string): Record<string, any> 
     'settings-consistency',
     'settings',
   ];
-  const navigationAccess: Record<string, 'none' | 'view' | 'edit'> = {};
+  const navigationAccess: TeamMemberProfile['permissions']['navigationAccess'] = {};
 
   if (role === 'Admin') {
     allNavKeys.forEach((key) => { navigationAccess[key] = 'edit'; });
