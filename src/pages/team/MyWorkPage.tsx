@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useAuth } from '../../context/AuthContext.tsx';
 import {
   CheckSquare,
   Clock,
@@ -49,6 +50,7 @@ export const MyWorkPage: React.FC<MyWorkPageProps> = ({
   previewMember,
   onOpenClientWorkspace,
 }) => {
+  const { profile } = useAuth();
   const [members, setMembers] = useState<TeamMemberProfile[]>([]);
   const [selectedMemberId, setSelectedMemberId] = useState<string>(previewMember?.id || '');
   const [tasks, setTasks] = useState<ProjectStageChecklistItem[]>([]);
@@ -81,20 +83,43 @@ export const MyWorkPage: React.FC<MyWorkPageProps> = ({
 
   const loadInitial = async () => {
     setLoading(true);
-    const teamList = await getTeamMembers();
-    setMembers(teamList);
+    try {
+      const teamList = await getTeamMembers();
+      setMembers(teamList);
 
-    const initialId = previewMember?.id || selectedMemberId || teamList[0]?.id || 'mem_01';
-    setSelectedMemberId(initialId);
+      const ownMember =
+        previewMember ||
+        teamList.find((member) => member.authUserId === profile?.id || member.id === profile?.id);
+      const canSwitchMembers = currentRole === 'Admin' || currentRole === 'Account Manager';
+      const activeMembers = teamList.filter((member) => member.status === 'Active' && !member.deactivatedAt);
+      const initialId = previewMember?.id
+        || (canSwitchMembers
+          ? (selectedMemberId && activeMembers.some((member) => member.id === selectedMemberId)
+            ? selectedMemberId
+            : ownMember?.id || activeMembers[0]?.id)
+          : ownMember?.id);
 
-    const [assignedTasks, assignedRequests] = await Promise.all([
-      getMyAssignedTasks(initialId),
-      getTeamRequests({ toMemberId: initialId }),
-    ]);
+      if (!initialId) {
+        setSelectedMemberId('');
+        setTasks([]);
+        setRequests([]);
+        return;
+      }
 
-    setTasks(assignedTasks);
-    setRequests(assignedRequests);
-    setLoading(false);
+      setSelectedMemberId(initialId);
+      const [assignedTasks, assignedRequests] = await Promise.all([
+        getMyAssignedTasks(initialId),
+        getTeamRequests({ toMemberId: initialId }),
+      ]);
+      setTasks(assignedTasks);
+      setRequests(assignedRequests);
+    } catch (error) {
+      setTasks([]);
+      setRequests([]);
+      showToast('Unable to load work for the signed-in team member.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -104,18 +129,30 @@ export const MyWorkPage: React.FC<MyWorkPageProps> = ({
     } else {
       loadInitial();
     }
-  }, [previewMember?.id]);
+  }, [previewMember?.id, profile?.id, currentRole]);
 
   const handleMemberChange = async (memberId: string) => {
+    const canSwitchMembers = currentRole === 'Admin' || currentRole === 'Account Manager';
+    if (!canSwitchMembers || previewMember) return;
+    const target = members.find(
+      (member) => member.id === memberId && member.status === 'Active' && !member.deactivatedAt
+    );
+    if (!target) return;
+
     setSelectedMemberId(memberId);
     setLoading(true);
-    const [assignedTasks, assignedRequests] = await Promise.all([
-      getMyAssignedTasks(memberId),
-      getTeamRequests({ toMemberId: memberId }),
-    ]);
-    setTasks(assignedTasks);
-    setRequests(assignedRequests);
-    setLoading(false);
+    try {
+      const [assignedTasks, assignedRequests] = await Promise.all([
+        getMyAssignedTasks(memberId),
+        getTeamRequests({ toMemberId: memberId }),
+      ]);
+      setTasks(assignedTasks);
+      setRequests(assignedRequests);
+    } catch {
+      showToast('Unable to load the selected member’s work.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleToggleTaskDone = async (task: ProjectStageChecklistItem) => {
@@ -201,11 +238,19 @@ export const MyWorkPage: React.FC<MyWorkPageProps> = ({
     try {
       setIsSubmittingResponse(true);
       const currentMember = members.find((m) => m.id === selectedMemberId);
+      const actorMember =
+        previewMember ||
+        members.find((member) => member.authUserId === profile?.id || member.id === profile?.id);
+      if (!actorMember || actorMember.id !== respondingRequest.toMemberId || actorMember.id !== selectedMemberId) {
+        setUploadError('Only the assigned team member can submit this response. Switch to your own account or use View as Member.');
+        return;
+      }
       const updated = await respondToTeamRequest(
         respondingRequest.id,
         responseText.trim(),
         responseFiles,
-        currentMember?.name || 'Team Member'
+        actorMember.name,
+        actorMember.id
       );
 
       if (updated) {
@@ -308,21 +353,23 @@ export const MyWorkPage: React.FC<MyWorkPageProps> = ({
         </div>
 
         {/* Member Selector (for Admin / Account Manager or personal switch) */}
-        <div className="flex items-center gap-2 bg-white px-3.5 h-[36px] rounded-[10px] border border-[#D0D5DD] shadow-2xs">
-          <User size={14} className="text-[#667085]" />
-          <span className="text-sm text-[#6B7280]">Member:</span>
-          <select
-            value={selectedMemberId}
-            onChange={(e) => handleMemberChange(e.target.value)}
-            className="text-[13px] font-semibold text-[#101828] bg-transparent focus:outline-none cursor-pointer"
-          >
-            {members.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name} ({m.role})
-              </option>
-            ))}
-          </select>
-        </div>
+        {(currentRole === 'Admin' || currentRole === 'Account Manager') && !previewMember && (
+          <div className="flex items-center gap-2 bg-white px-3.5 h-[36px] rounded-[10px] border border-[#D0D5DD] shadow-2xs">
+            <User size={14} className="text-[#667085]" />
+            <span className="text-sm text-[#6B7280]">Member:</span>
+            <select
+              value={selectedMemberId}
+              onChange={(e) => handleMemberChange(e.target.value)}
+              className="text-[13px] font-semibold text-[#101828] bg-transparent focus:outline-none cursor-pointer"
+            >
+              {members.filter((member) => member.status === 'Active' && !member.deactivatedAt).map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name} ({m.role})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {/* KPI Cards */}
@@ -758,7 +805,6 @@ export const MyWorkPage: React.FC<MyWorkPageProps> = ({
                   value={responseText}
                   onChange={(e) => setResponseText(e.target.value)}
                   rows={4}
-                  required
                   placeholder="Detail what was delivered, milestones reached, or answers to the questions..."
                   className="w-full p-3 rounded-[10px] border border-[#D0D5DD] bg-white text-xs text-[#101828] focus:outline-none"
                 />

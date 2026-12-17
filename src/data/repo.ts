@@ -11687,47 +11687,69 @@ export async function createSubTeam(
   actor = 'Admin'
 ): Promise<SubTeam> {
   await delay(100);
-  const id = `subteam_${Date.now()}`;
+
+  const manager = teamMembersStore.find(
+    (member) => member.id === data.managerMemberId && member.status === 'Active' && !member.deactivatedAt
+  );
+  if (!manager) {
+    throw new Error('The selected sub-team manager must be an active Team Member.');
+  }
+
+  const assignments = new Map<string, string>();
+  for (const assignment of memberAssignments) {
+    const member = teamMembersStore.find(
+      (candidate) => candidate.id === assignment.memberId && candidate.status === 'Active' && !candidate.deactivatedAt
+    );
+    if (!member) {
+      throw new Error(`Cannot assign inactive or unknown team member "${assignment.memberId}" to this sub-team.`);
+    }
+    assignments.set(member.id, assignment.roleLabel?.trim() || 'Member');
+  }
+  // The manager is always a member of their own sub-team and appears only once.
+  assignments.set(manager.id, 'Pod Lead / Manager');
+
+  const uniqueClientIds = [...new Set(clientIds)];
+  for (const clientId of uniqueClientIds) {
+    if (!clientsStore.some((client) => client.id === clientId)) {
+      throw new Error(`Cannot assign unknown client "${clientId}" to this sub-team.`);
+    }
+  }
+
+  const id = `subteam_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const now = new Date().toISOString();
   const newSubTeam: SubTeam = {
     ...data,
     id,
     archivedAt: null,
-    isDemo: true,
+    isDemo: false,
     createdAt: now,
   };
   subTeamsStore.unshift(newSubTeam);
 
-  // The manager must be an active member
-  const membersToAdd = [...memberAssignments];
-  if (!membersToAdd.some((m) => m.memberId === data.managerMemberId)) {
-    membersToAdd.unshift({
-      memberId: data.managerMemberId,
-      roleLabel: 'Pod Lead / Manager',
-    });
-  }
-
-  for (const m of membersToAdd) {
+  for (const [memberId, roleLabel] of assignments) {
     subTeamMembersStore.push({
       subTeamId: id,
-      memberId: m.memberId,
-      roleLabel: m.roleLabel || 'Member',
+      memberId,
+      roleLabel,
       joinedAt: now,
+      isDemo: false,
     });
   }
 
-  // Assign clients (a client can be in ONLY ONE active sub-team; reassigning closes the old row)
-  for (const cid of clientIds) {
-    const existingActive = subTeamClientsStore.find((c) => c.clientId === cid && !c.unassignedAt);
-    if (existingActive) {
-      existingActive.unassignedAt = now;
-      const oldTeam = subTeamsStore.find((st) => st.id === existingActive.subTeamId);
-      const client = clientsStore.find((c) => c.id === cid);
+  // A client can belong to only one active sub-team. Preserve the old row as history.
+  for (const clientId of uniqueClientIds) {
+    const existingActive = subTeamClientsStore.filter(
+      (assignment) => assignment.clientId === clientId && !assignment.unassignedAt
+    );
+    const client = clientsStore.find((item) => item.id === clientId);
+    for (const previousAssignment of existingActive) {
+      previousAssignment.unassignedAt = now;
+      const oldTeam = subTeamsStore.find((team) => team.id === previousAssignment.subTeamId);
       leadActivitiesStore.unshift({
-        id: `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+        id: `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}_old`,
         leadId: 'team',
         type: 'note',
-        text: `Client "${client?.businessName || cid}" unassigned from sub-team "${oldTeam?.name || existingActive.subTeamId}" (reassigned to "${newSubTeam.name}").`,
+        text: `Client "${client?.businessName || clientId}" unassigned from sub-team "${oldTeam?.name || previousAssignment.subTeamId}" (reassigned to "${newSubTeam.name}").`,
         createdAt: new Date().toLocaleString(),
         createdBy: actor,
       });
@@ -11735,18 +11757,18 @@ export async function createSubTeam(
 
     subTeamClientsStore.push({
       subTeamId: id,
-      clientId: cid,
+      clientId,
       assignedAt: now,
       unassignedAt: null,
+      isDemo: false,
     });
   }
 
-  // Write audit row
   leadActivitiesStore.unshift({
-    id: `act_${Date.now()}`,
+    id: `act_${Date.now()}_subteam_create`,
     leadId: 'team',
     type: 'note',
-    text: `Sub-team "${newSubTeam.name}" created with manager ${teamMembersStore.find((m) => m.id === newSubTeam.managerMemberId)?.name || newSubTeam.managerMemberId}. Actor: ${actor}.`,
+    text: `Sub-team "${newSubTeam.name}" created with manager ${manager.name}. Actor: ${actor}.`,
     createdAt: new Date().toLocaleString(),
     createdBy: actor,
   });
@@ -11762,7 +11784,16 @@ export async function updateSubTeam(
 ): Promise<SubTeam | null> {
   await delay(100);
   const idx = subTeamsStore.findIndex((t) => t.id === id);
-  if (idx === -1) return null;
+  if (idx === -1 || subTeamsStore[idx].archivedAt) return null;
+
+  if (updates.managerMemberId) {
+    const nextManager = teamMembersStore.find(
+      (member) => member.id === updates.managerMemberId && member.status === 'Active' && !member.deactivatedAt
+    );
+    if (!nextManager) {
+      throw new Error('The selected sub-team manager must be an active Team Member.');
+    }
+  }
 
   subTeamsStore[idx] = {
     ...subTeamsStore[idx],
@@ -11779,6 +11810,7 @@ export async function updateSubTeam(
         memberId: updates.managerMemberId,
         roleLabel: 'Pod Lead / Manager',
         joinedAt: new Date().toISOString(),
+        isDemo: false,
       });
     }
   }
@@ -11846,6 +11878,13 @@ export async function addMemberToSubTeam(
   actor = 'Admin'
 ): Promise<SubTeamMember> {
   await delay(100);
+  const subTeam = subTeamsStore.find((team) => team.id === subTeamId && !team.archivedAt);
+  if (!subTeam) throw new Error('Cannot assign members to a missing or archived sub-team.');
+  const activeMember = teamMembersStore.find(
+    (candidate) => candidate.id === memberId && candidate.status === 'Active' && !candidate.deactivatedAt
+  );
+  if (!activeMember) throw new Error('Only active Team Members can be assigned to a sub-team.');
+
   const existing = subTeamMembersStore.find(
     (m) => m.subTeamId === subTeamId && m.memberId === memberId
   );
@@ -11860,6 +11899,7 @@ export async function addMemberToSubTeam(
     memberId,
     roleLabel: roleLabel || 'Member',
     joinedAt: new Date().toISOString(),
+    isDemo: false,
   };
   subTeamMembersStore.push(newMember);
 
@@ -11886,6 +11926,13 @@ export async function updateSubTeamMemberRoleLabel(
   actor = 'Admin'
 ): Promise<SubTeamMember | null> {
   await delay(100);
+  const subTeam = subTeamsStore.find((team) => team.id === subTeamId && !team.archivedAt);
+  if (!subTeam) throw new Error('Cannot update membership on a missing or archived sub-team.');
+  const activeMember = teamMembersStore.find(
+    (candidate) => candidate.id === memberId && candidate.status === 'Active' && !candidate.deactivatedAt
+  );
+  if (!activeMember) throw new Error('Only active Team Members can hold an active sub-team assignment.');
+
   const item = subTeamMembersStore.find(
     (m) => m.subTeamId === subTeamId && m.memberId === memberId
   );
@@ -11920,12 +11967,52 @@ export async function removeMemberFromSubTeam(
     throw new Error('Cannot remove manager from sub-team. Please assign a new manager first.');
   }
 
-  const idx = subTeamMembersStore.findIndex(
-    (m) => m.subTeamId === subTeamId && m.memberId === memberId
+  const matchingAssignments = subTeamMembersStore.filter(
+    (membership) => membership.subTeamId === subTeamId && membership.memberId === memberId
   );
-  if (idx === -1) return false;
+  if (matchingAssignments.length === 0) return false;
 
-  subTeamMembersStore.splice(idx, 1);
+  // Collection snapshot sync is upsert-only; explicitly remove the canonical
+  // remote rows before dropping local memberships so they do not reappear on reload.
+  if (isSupabaseConfigured && supabase) {
+    const { data: remoteMemberships, error: readError } = await supabase
+      .from('mcp_workspace_records')
+      .select('record_id,data')
+      .eq('collection', 'subTeamMembers');
+    if (readError) {
+      throw new Error(`Failed to locate the sub-team member assignment in Supabase: ${readError.message}`);
+    }
+
+    const recordIds = new Set<string>(
+      matchingAssignments.map(
+        (membership) =>
+          (membership as SubTeamMember & { id?: string }).id || `${subTeamId}:${memberId}`
+      )
+    );
+    for (const remote of remoteMemberships || []) {
+      if (remote.data?.subTeamId === subTeamId && remote.data?.memberId === memberId) {
+        recordIds.add(String(remote.record_id));
+      }
+    }
+
+    for (const recordId of recordIds) {
+      const { error } = await supabase
+        .from('mcp_workspace_records')
+        .delete()
+        .eq('collection', 'subTeamMembers')
+        .eq('record_id', recordId);
+      if (error) {
+        throw new Error(`Failed to remove the sub-team member assignment from Supabase: ${error.message}`);
+      }
+    }
+  }
+
+  for (let index = subTeamMembersStore.length - 1; index >= 0; index -= 1) {
+    const membership = subTeamMembersStore[index];
+    if (membership.subTeamId === subTeamId && membership.memberId === memberId) {
+      subTeamMembersStore.splice(index, 1);
+    }
+  }
 
   const team = subTeamsStore.find((t) => t.id === subTeamId);
   const member = teamMembersStore.find((m) => m.id === memberId);
@@ -11967,26 +12054,33 @@ export async function assignClientToSubTeam(
 ): Promise<SubTeamClient> {
   await delay(100);
   const now = new Date().toISOString();
-  const targetSubTeam = subTeamsStore.find((t) => t.id === subTeamId);
+  const targetSubTeam = subTeamsStore.find((t) => t.id === subTeamId && !t.archivedAt);
+  if (!targetSubTeam) throw new Error('Cannot assign a client to a missing or archived sub-team.');
   const client = clientsStore.find((c) => c.id === clientId);
+  if (!client) throw new Error('Cannot assign an unknown client to a sub-team.');
 
-  const existingActive = subTeamClientsStore.find(
-    (c) => c.clientId === clientId && !c.unassignedAt
+  const existingActive = subTeamClientsStore.filter(
+    (assignment) => assignment.clientId === clientId && !assignment.unassignedAt
   );
-  if (existingActive) {
-    if (existingActive.subTeamId === subTeamId) {
-      return { ...existingActive };
-    }
-    existingActive.unassignedAt = now;
-    const oldTeam = subTeamsStore.find((t) => t.id === existingActive.subTeamId);
+  const retainedAssignment = existingActive.find((assignment) => assignment.subTeamId === subTeamId);
+  for (const previousAssignment of existingActive) {
+    if (previousAssignment === retainedAssignment) continue;
+    previousAssignment.unassignedAt = now;
+    const oldTeam = subTeamsStore.find((team) => team.id === previousAssignment.subTeamId);
     leadActivitiesStore.unshift({
-      id: `act_${Date.now()}_old`,
+      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_old`,
       leadId: 'team',
       type: 'note',
-      text: `Client "${client?.businessName || clientId}" unassigned from sub-team "${oldTeam?.name || existingActive.subTeamId}" (reassigned to "${targetSubTeam?.name || subTeamId}"). Actor: ${actor}.`,
+      text: `Client "${client.businessName}" unassigned from sub-team "${oldTeam?.name || previousAssignment.subTeamId}" (reassigned to "${targetSubTeam.name}"). Actor: ${actor}.`,
       createdAt: new Date().toLocaleString(),
       createdBy: actor,
     });
+  }
+  if (retainedAssignment) {
+    if (existingActive.length > 1) {
+      saveStateToStorage();
+    }
+    return { ...retainedAssignment };
   }
 
   const newAssignment: SubTeamClient = {
@@ -11994,6 +12088,7 @@ export async function assignClientToSubTeam(
     clientId,
     assignedAt: now,
     unassignedAt: null,
+    isDemo: false,
   };
   subTeamClientsStore.push(newAssignment);
 
@@ -12016,12 +12111,15 @@ export async function unassignClientFromSubTeam(
   actor = 'Admin'
 ): Promise<boolean> {
   await delay(100);
-  const assignment = subTeamClientsStore.find(
-    (c) => c.subTeamId === subTeamId && c.clientId === clientId && !c.unassignedAt
+  const assignments = subTeamClientsStore.filter(
+    (item) => item.subTeamId === subTeamId && item.clientId === clientId && !item.unassignedAt
   );
-  if (!assignment) return false;
+  if (assignments.length === 0) return false;
 
-  assignment.unassignedAt = new Date().toISOString();
+  const now = new Date().toISOString();
+  assignments.forEach((assignment) => {
+    assignment.unassignedAt = now;
+  });
 
   const team = subTeamsStore.find((t) => t.id === subTeamId);
   const client = clientsStore.find((c) => c.id === clientId);
@@ -12064,41 +12162,74 @@ export async function getTeamRequestById(id: string): Promise<TeamRequest | null
 
 export async function createTeamRequest(
   data: Omit<TeamRequest, 'id' | 'status' | 'createdAt' | 'responseText' | 'responseFiles' | 'respondedAt' | 'reviewedAt'>,
-  actor = 'Admin'
+  actor = 'Admin',
+  actorRole?: Role | string
 ): Promise<TeamRequest> {
   await delay(100);
+  const subTeam = subTeamsStore.find((team) => team.id === data.subTeamId && !team.archivedAt);
+  if (!subTeam) throw new Error('Cannot create a request for a missing or archived sub-team.');
+
+  const fromMember = teamMembersStore.find(
+    (member) => member.id === data.fromMemberId && member.status === 'Active' && !member.deactivatedAt
+  );
+  if (!fromMember) throw new Error('The request sender must be an active Team Member.');
+  if (actorRole !== 'Admin' && fromMember.id !== subTeam.managerMemberId) {
+    throw new Error('Only the assigned sub-team manager or an Admin can create a request for this pod.');
+  }
+
+  const toMember = teamMembersStore.find(
+    (member) => member.id === data.toMemberId && member.status === 'Active' && !member.deactivatedAt
+  );
+  if (!toMember) throw new Error('The assigned recipient must be an active Team Member.');
+
+  const isAssignedRecipient =
+    subTeam.managerMemberId === toMember.id ||
+    subTeamMembersStore.some((item) => item.subTeamId === subTeam.id && item.memberId === toMember.id);
+  if (!isAssignedRecipient) {
+    throw new Error('The request recipient must be assigned to the selected sub-team.');
+  }
+
+  if (data.clientId) {
+    const clientIsAssigned = subTeamClientsStore.some(
+      (item) => item.subTeamId === subTeam.id && item.clientId === data.clientId && !item.unassignedAt
+    );
+    if (!clientIsAssigned) {
+      throw new Error('The selected client is not currently assigned to this sub-team.');
+    }
+  }
+
+  const title = data.title.trim();
+  if (!title) throw new Error('A request title is required.');
+
   const id = `req_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
   const now = new Date().toISOString();
   const newReq: TeamRequest = {
     ...data,
+    title,
+    details: data.details?.trim() || '',
     id,
     status: 'Open',
     createdAt: now,
-    isDemo: true,
+    isDemo: false,
   };
   teamRequestsStore.unshift(newReq);
 
-  const fromMember = teamMembersStore.find((m) => m.id === data.fromMemberId);
-  const toMember = teamMembersStore.find((m) => m.id === data.toMemberId);
-
-  // In-app notification to the assigned member
   notificationsStore.unshift({
-    id: `notif_${Date.now()}`,
+    id: `notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     recipientId: data.toMemberId,
-    title: `New Team Request: ${data.title}`,
-    message: `${fromMember?.name || 'Manager'} submitted a ${data.type} request (Priority: ${data.priority}, Due: ${data.dueDate}).`,
+    title: `New Team Request: ${title}`,
+    message: `${fromMember.name || 'Manager'} submitted a ${data.type} request (Priority: ${data.priority}, Due: ${data.dueDate}).`,
     read: false,
     createdAt: new Date().toLocaleString(),
     clientId: data.clientId,
-    isDemo: true,
+    isDemo: false,
   });
 
-  // Audit row
   leadActivitiesStore.unshift({
-    id: `act_${Date.now()}`,
+    id: `act_${Date.now()}_team_request_create`,
     leadId: 'team',
     type: 'note',
-    text: `Team request "${data.title}" (${data.type}) created for member "${toMember?.name || data.toMemberId}" by "${fromMember?.name || actor}". Due: ${data.dueDate}.`,
+    text: `Team request "${title}" (${data.type}) created for member "${toMember.name}" by "${fromMember.name || actor}". Due: ${data.dueDate}.`,
     createdAt: new Date().toLocaleString(),
     createdBy: actor,
   });
@@ -12111,38 +12242,50 @@ export async function respondToTeamRequest(
   id: string,
   responseText: string,
   responseFiles: TeamRequestResponseFile[] = [],
-  actor = 'Team Member'
+  actor = 'Team Member',
+  actorMemberId?: string
 ): Promise<TeamRequest | null> {
   await delay(100);
-  const req = teamRequestsStore.find((r) => r.id === id);
+  const req = teamRequestsStore.find((request) => request.id === id);
   if (!req) return null;
+
+  if (!actorMemberId || req.toMemberId !== actorMemberId) {
+    throw new Error('Only the assigned team member, with a verified member profile, can submit this response.');
+  }
+  if (req.status !== 'Open' && req.status !== 'Needs changes') {
+    throw new Error('This request is not currently awaiting a member response.');
+  }
+  if (!responseText.trim() && responseFiles.length === 0) {
+    throw new Error('Please provide a response summary or attach at least one deliverable file.');
+  }
+
+  const responder = teamMembersStore.find(
+    (member) => member.id === req.toMemberId && member.status === 'Active' && !member.deactivatedAt
+  );
+  if (!responder) throw new Error('The assigned team member is no longer active.');
 
   const now = new Date().toISOString();
   req.status = 'Submitted';
-  req.responseText = responseText;
+  req.responseText = responseText.trim();
   req.responseFiles = responseFiles;
   req.respondedAt = now;
 
-  const responder = teamMembersStore.find((m) => m.id === req.toMemberId);
-
-  // In-app notification to requester
   notificationsStore.unshift({
-    id: `notif_${Date.now()}`,
+    id: `notif_${Date.now()}_response`,
     recipientId: req.fromMemberId,
     title: `Team Request Submitted: ${req.title}`,
-    message: `${responder?.name || actor} submitted a response with ${responseFiles.length} file(s).`,
+    message: `${responder.name || actor} submitted a response with ${responseFiles.length} file(s).`,
     read: false,
     createdAt: new Date().toLocaleString(),
     clientId: req.clientId,
-    isDemo: true,
+    isDemo: false,
   });
 
-  // Audit row
   leadActivitiesStore.unshift({
-    id: `act_${Date.now()}`,
+    id: `act_${Date.now()}_team_request_response`,
     leadId: 'team',
     type: 'note',
-    text: `Response submitted for team request "${req.title}" by "${responder?.name || actor}". Status: Submitted.`,
+    text: `Response submitted for team request "${req.title}" by "${responder.name || actor}". Status: Submitted.`,
     createdAt: new Date().toLocaleString(),
     createdBy: actor,
   });
@@ -12155,37 +12298,49 @@ export async function reviewTeamRequest(
   id: string,
   status: 'Accepted' | 'Needs changes',
   managerComment?: string,
-  actor = 'Manager'
+  actor = 'Manager',
+  actorMemberId?: string,
+  actorRole?: Role | string
 ): Promise<TeamRequest | null> {
   await delay(100);
-  const req = teamRequestsStore.find((r) => r.id === id);
+  const req = teamRequestsStore.find((request) => request.id === id);
   if (!req) return null;
+
+  const subTeam = subTeamsStore.find((team) => team.id === req.subTeamId && !team.archivedAt);
+  if (!subTeam) throw new Error('The request’s sub-team is no longer active.');
+  if (actorRole !== 'Admin' && (!actorMemberId || actorMemberId !== subTeam.managerMemberId)) {
+    throw new Error('Only the assigned sub-team manager or an Admin can review this request.');
+  }
+  if (req.status !== 'Submitted') {
+    throw new Error('Only submitted team requests can be reviewed.');
+  }
+  if (status === 'Needs changes' && !managerComment?.trim()) {
+    throw new Error('Please add feedback before returning a request for changes.');
+  }
 
   const now = new Date().toISOString();
   req.status = status;
-  req.managerComment = managerComment;
+  req.managerComment = managerComment?.trim() || undefined;
   req.reviewedAt = now;
 
-  // In-app notification to member
   notificationsStore.unshift({
-    id: `notif_${Date.now()}`,
+    id: `notif_${Date.now()}_review`,
     recipientId: req.toMemberId,
     title: status === 'Accepted' ? `Team Request Accepted: ${req.title}` : `Team Request Needs Changes: ${req.title}`,
     message: status === 'Accepted'
       ? `Your submission for "${req.title}" was accepted.`
-      : `Feedback: "${managerComment || 'Please revise and re-submit.'}"`,
+      : `Feedback: "${managerComment?.trim() || 'Please revise and re-submit.'}"`,
     read: false,
     createdAt: new Date().toLocaleString(),
     clientId: req.clientId,
-    isDemo: true,
+    isDemo: false,
   });
 
-  // Audit row
   leadActivitiesStore.unshift({
-    id: `act_${Date.now()}`,
+    id: `act_${Date.now()}_team_request_review`,
     leadId: 'team',
     type: 'note',
-    text: `Team request "${req.title}" reviewed by ${actor}: ${status}.${managerComment ? ` Comment: "${managerComment}"` : ''}`,
+    text: `Team request "${req.title}" reviewed by ${actor}: ${status}.${managerComment ? ` Comment: "${managerComment.trim()}"` : ''}`,
     createdAt: new Date().toLocaleString(),
     createdBy: actor,
   });
@@ -12193,7 +12348,6 @@ export async function reviewTeamRequest(
   saveStateToStorage();
   return { ...req };
 }
-
 function getIsoWeekString(date = new Date()): string {
   const target = new Date(date.valueOf());
   const dayNr = (date.getDay() + 6) % 7;
@@ -12218,7 +12372,11 @@ export async function triggerSubTeamCheckIn(
   }
 
   const currentWeek = getIsoWeekString();
-  const members = subTeamMembersStore.filter((m) => m.subTeamId === subTeamId);
+  const members = subTeamMembersStore.filter((membership) => {
+    if (membership.subTeamId !== subTeamId) return false;
+    const member = teamMembersStore.find((candidate) => candidate.id === membership.memberId);
+    return member?.status === 'Active' && !member.deactivatedAt;
+  });
   const created: TeamRequest[] = [];
   const now = new Date();
   const dueDateObj = new Date(now.getTime() + 3 * 24 * 60 * 60 * 1000);
@@ -12249,7 +12407,7 @@ export async function triggerSubTeamCheckIn(
       status: 'Open',
       weekIdentifier: currentWeek,
       createdAt: new Date().toISOString(),
-      isDemo: true,
+      isDemo: false,
     };
 
     teamRequestsStore.unshift(newReq);
@@ -12263,7 +12421,7 @@ export async function triggerSubTeamCheckIn(
       message: `Your weekly progress update request is open for ${currentWeek}. Due: ${dueDateStr}.`,
       read: false,
       createdAt: new Date().toLocaleString(),
-      isDemo: true,
+      isDemo: false,
     });
   }
 

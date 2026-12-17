@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useAuth } from '../../context/AuthContext.tsx';
 import {
   Layers,
   Users,
@@ -70,6 +71,8 @@ import {
 import {
   canActorManageSubTeam,
   canActorAccessSubTeam,
+  filterSubTeamsForActor,
+  filterRequestsForActor,
   isSubTeamManager,
 } from '../../lib/team.ts';
 import { getProjects, getSubTeamActivities } from '../../data/repo.ts';
@@ -109,6 +112,7 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
   previewMember,
   onOpenClientWorkspace,
 }) => {
+  const { profile } = useAuth();
   const [subTeams, setSubTeams] = useState<SubTeam[]>([]);
   const [subTeamMembers, setSubTeamMembers] = useState<SubTeamMember[]>([]);
   const [subTeamClients, setSubTeamClients] = useState<SubTeamClient[]>([]);
@@ -216,14 +220,35 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
       setTimeEntries(entries);
 
       if (selectedSubTeamId) {
-        const [metrics, reqs, acts] = await Promise.all([
-          getSubTeamOverviewMetrics(selectedSubTeamId),
-          getTeamRequests({ subTeamId: selectedSubTeamId }),
-          getSubTeamActivities(selectedSubTeamId),
-        ]);
-        setDetailMetrics(metrics);
-        setDetailRequests(reqs);
-        setDetailActivities(acts);
+        const actorId =
+          previewMember?.id ||
+          members.find((member) => member.authUserId === profile?.id || member.id === profile?.id)?.id;
+        const selected = sts.find((team) => team.id === selectedSubTeamId);
+        const canAccessSelected = Boolean(
+          selected && canActorAccessSubTeam(currentRole, actorId, selected, stm)
+        );
+
+        if (selected && canAccessSelected) {
+          const [metrics, reqs, acts] = await Promise.all([
+            getSubTeamOverviewMetrics(selectedSubTeamId),
+            getTeamRequests({ subTeamId: selectedSubTeamId }),
+            getSubTeamActivities(selectedSubTeamId),
+          ]);
+          const managedIds = sts
+            .filter((team) => team.managerMemberId === actorId)
+            .map((team) => team.id);
+          setDetailMetrics(metrics);
+          setDetailRequests(filterRequestsForActor(reqs, currentRole, actorId, managedIds));
+          setDetailActivities(acts);
+        } else {
+          setDetailMetrics(null);
+          setDetailRequests([]);
+          setDetailActivities([]);
+        }
+      } else {
+        setDetailMetrics(null);
+        setDetailRequests([]);
+        setDetailActivities([]);
       }
     } catch (err: any) {
       console.error('Failed to load sub-teams:', err);
@@ -242,11 +267,18 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
     return () => {
       window.removeEventListener('domainEventEmitted', handleDomainEvent);
     };
-  }, [selectedSubTeamId]);
+  }, [selectedSubTeamId, currentRole, previewMember?.id, profile?.id]);
 
-  // Determine active actor
-  const actorMemberId = previewMember?.id || 'member_founder';
-  const actorName = previewMember?.name || (currentRole === 'Admin' ? 'Admin' : 'Team Member');
+  // Resolve the signed-in Supabase profile to the canonical team_members UUID.
+  // A previewed member takes precedence for the explicit Admin "View as" workflow.
+  const actorMemberId =
+    previewMember?.id ||
+    allTeamMembers.find((member) => member.authUserId === profile?.id || member.id === profile?.id)?.id;
+  const actorName =
+    previewMember?.name ||
+    allTeamMembers.find((member) => member.id === actorMemberId)?.name ||
+    profile?.display_name ||
+    (currentRole === 'Admin' ? 'Admin' : 'Team Member');
 
   // Active timers map: memberId -> boolean (true if timer has no endTime)
   const activeTimersMap = useMemo(() => {
@@ -261,8 +293,12 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
 
   // Selected sub-team object
   const selectedSubTeam = useMemo(() => {
-    return subTeams.find((st) => st.id === selectedSubTeamId) || null;
-  }, [subTeams, selectedSubTeamId]);
+    const selected = subTeams.find((st) => st.id === selectedSubTeamId) || null;
+    if (!selected || !canActorAccessSubTeam(currentRole, actorMemberId, selected, subTeamMembers)) {
+      return null;
+    }
+    return selected;
+  }, [subTeams, selectedSubTeamId, currentRole, actorMemberId, subTeamMembers]);
 
   // Check if actor can manage the selected sub-team
   const canManageCurrentSubTeam = useMemo(() => {
@@ -270,9 +306,14 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
     return canActorManageSubTeam(currentRole, actorMemberId, selectedSubTeam);
   }, [selectedSubTeam, currentRole, actorMemberId]);
 
-  // Filtered sub-teams for search
+  // Apply member-level pod visibility before the user-entered search filter.
+  const visibleSubTeams = useMemo(
+    () => filterSubTeamsForActor(subTeams, currentRole, actorMemberId, subTeamMembers),
+    [subTeams, currentRole, actorMemberId, subTeamMembers]
+  );
+
   const filteredSubTeams = useMemo(() => {
-    return subTeams.filter((st) => {
+    return visibleSubTeams.filter((st) => {
       if (!searchQuery.trim()) return true;
       const q = searchQuery.toLowerCase();
       const manager = allTeamMembers.find((m) => m.id === st.managerMemberId);
@@ -282,7 +323,7 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
         (manager && manager.name.toLowerCase().includes(q))
       );
     });
-  }, [subTeams, searchQuery, allTeamMembers]);
+  }, [visibleSubTeams, searchQuery, allTeamMembers]);
 
   // Helper: Get active clients for a subteam
   const getSubTeamActiveClients = (subTeamId: string): Client[] => {
@@ -576,6 +617,14 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
       showToast('Please fill all required fields.');
       return;
     }
+    if (!actorMemberId) {
+      showToast('Your login is not linked to an active Team Member profile, so a request cannot be sent.');
+      return;
+    }
+    if (!selectedSubTeam || !canManageCurrentSubTeam) {
+      showToast('Only this sub-team manager or an Admin can create team requests.');
+      return;
+    }
 
     try {
       const created = await createTeamRequest(
@@ -590,7 +639,8 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
           dueDate: reqDueDate,
           priority: reqPriority,
         },
-        actorName
+        actorName,
+        currentRole
       );
       showToast(`Request "${created.title}" dispatched.`);
       setCreateRequestModalOpen(false);
@@ -624,7 +674,14 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
   const handleReviewRequest = async (status: 'Accepted' | 'Needs changes') => {
     if (!viewingRequest) return;
     try {
-      await reviewTeamRequest(viewingRequest.id, status, reviewComment.trim() || undefined, actorName);
+      await reviewTeamRequest(
+        viewingRequest.id,
+        status,
+        reviewComment.trim() || undefined,
+        actorName,
+        actorMemberId,
+        currentRole
+      );
       showToast(status === 'Accepted' ? 'Request marked as Accepted.' : 'Feedback sent to member.');
       setViewingRequest(null);
       setReviewComment('');
