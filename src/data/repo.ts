@@ -8474,16 +8474,18 @@ export async function clientPortalRaiseTicket(params: {
 
   ticketsStore.unshift(newTicket);
 
-  notificationsStore.unshift({
-    id: `notif_${newTicket.id}_created_for_team`,
-    recipientId: client?.accountManagerId || 'member_founder',
-    title: 'New support ticket received',
-    message: `${client?.businessName || 'A client'} raised a ${newTicket.type.toLowerCase()} ticket: "${newTicket.title}".`,
-    read: false,
-    createdAt: now.toISOString(),
-    clientId: newTicket.clientId,
-    isDemo: false,
-  });
+  if (actor !== 'client (preview)') {
+    notificationsStore.unshift({
+      id: `notif_${newTicket.id}_created_for_team`,
+      recipientId: client?.accountManagerId || 'member_founder',
+      title: 'New support ticket received',
+      message: `${client?.businessName || 'A client'} raised a ${newTicket.type.toLowerCase()} ticket: "${newTicket.title}".`,
+      read: false,
+      createdAt: now.toISOString(),
+      clientId: newTicket.clientId,
+      isDemo: false,
+    });
+  }
 
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}`,
@@ -10712,16 +10714,18 @@ export async function submitClientRequestResponse(
   });
 
   const requestClient = clientsStore.find((item) => item.id === req.clientId);
-  notificationsStore.unshift({
-    id: `notif_${req.id}_client_response_${Date.now()}`,
-    recipientId: requestClient?.accountManagerId || 'member_founder',
-    title: 'Client response received',
-    message: `${requestClient?.businessName || 'A client'} submitted a response to "${req.title}" with ${attachments?.length || 0} file(s).`,
-    read: false,
-    createdAt: new Date().toISOString(),
-    clientId: req.clientId,
-    isDemo: Boolean(req.isDemo ?? requestClient?.isDemo ?? false),
-  });
+  if (actor !== 'client (preview)') {
+    notificationsStore.unshift({
+      id: `notif_${req.id}_client_response_${Date.now()}`,
+      recipientId: requestClient?.accountManagerId || 'member_founder',
+      title: 'Client response received',
+      message: `${requestClient?.businessName || 'A client'} submitted a response to "${req.title}" with ${attachments?.length || 0} file(s).`,
+      read: false,
+      createdAt: new Date().toISOString(),
+      clientId: req.clientId,
+      isDemo: Boolean(req.isDemo ?? requestClient?.isDemo ?? false),
+    });
+  }
 
   saveStateToStorage();
   return { ...req };
