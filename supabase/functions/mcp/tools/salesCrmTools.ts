@@ -34,6 +34,302 @@ const VALID_LEAD_STAGES: LeadStage[] = [
   'Lost',
   'Not Now',
 ];
+// Shared stage-transition implementation for both the global CRM stage action
+// and the channel-specific Pipeline board action.
+function getChannelType(channel: any): string {
+  const label = \`\${channel?.icon || ''} \${channel?.name || ''}\`.toLowerCase();
+  if (label.includes('linkedin')) return 'LinkedIn';
+  if (label.includes('whatsapp')) return 'WhatsApp';
+  if (label.includes('instagram')) return 'Instagram';
+  if (label.includes('facebook')) return 'Facebook';
+  if (label.includes('phone') || label.includes('call')) return 'Phone';
+  return 'Email';
+}
+
+function evaluateSequenceTemplate(template: string, lead: Lead): string {
+  const values: Record<string, string> = {
+    businessName: lead.businessName || '',
+    ownerName: lead.ownerName || 'Practice Owner',
+    specialty: lead.specialty || 'Clinic',
+    city: lead.city || 'City',
+  };
+  return String(template || '').replace(/\{\{\s*(businessName|ownerName|specialty|city)\s*\}\}/g, (_match, key) => values[key] || '');
+}
+
+function calculateSequenceDueDate(
+  baseDate: Date,
+  delayValue: number,
+  delayUnit: 'hours' | 'days',
+  timezone = 'Asia/Dhaka',
+  skipWeekends = true,
+): string {
+  const delayMs = delayUnit === 'hours' ? delayValue * 3_600_000 : delayValue * 86_400_000;
+  let target = new Date(baseDate.getTime() + delayMs);
+
+  const weekdayAtTarget = (date: Date) => {
+    try {
+      return new Intl.DateTimeFormat('en-US', { timeZone: timezone, weekday: 'short' }).format(date);
+    } catch {
+      return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getDay()];
+    }
+  };
+
+  if (skipWeekends) {
+    const weekday = weekdayAtTarget(target);
+    if (weekday === 'Sat') target = new Date(target.getTime() + 2 * 86_400_000);
+    else if (weekday === 'Sun') target = new Date(target.getTime() + 86_400_000);
+  }
+
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(target);
+  } catch {
+    return target.toISOString().split('T')[0];
+  }
+}
+
+async function applyLeadStageTransition(
+  args: {
+    leadId: string;
+    toStage?: string;
+    channelId?: string;
+    channelStageId?: string;
+    lostReason?: string;
+    notNowUntil?: string;
+  },
+  context: { actor: { displayName: string }; store: any },
+): Promise<{ lead: Lead; createdTasks: FollowUpTask[] }> {
+  const { actor, store } = context;
+  const leads = (await store.listCollection('leads')) as Lead[];
+  const existing = leads.find((lead) => lead.id === args.leadId);
+  if (!existing) throw new Error(\`Lead "\${args.leadId}" not found.\`);
+
+  const channelId =
+    args.channelId ||
+    existing.channelId ||
+    existing.channels?.find((channel) => channel.channelId)?.channelId ||
+    'chan_cold_email';
+
+  const [channels, stages, sequences, allTasks, suppressionList] = await Promise.all([
+    store.listCollection('outreachChannels'),
+    store.listCollection('channelStages'),
+    store.listCollection('channelSequences'),
+    store.listCollection('tasks') as Promise<FollowUpTask[]>,
+    store.listCollection('suppression') as Promise<SuppressionEntry[]>,
+  ]);
+
+  const channel = (channels as any[]).find((item) => item.id === channelId && !item.isArchived);
+  const stage = (stages as any[]).find((item) =>
+    !item.isArchived &&
+    item.channelId === channelId &&
+    (args.channelStageId ? item.id === args.channelStageId : item.name.toLowerCase() === String(args.toStage || '').toLowerCase())
+  );
+
+  if (args.channelStageId && !stage) {
+    throw new Error(\`Channel stage "\${args.channelStageId}" not found for channel "\${channelId}".\`);
+  }
+  if (args.channelId && !channel) {
+    throw new Error(\`Outreach channel "\${args.channelId}" not found or archived.\`);
+  }
+
+  const toStage = args.toStage || stage?.name;
+  if (!toStage) throw new Error('A target lead stage is required.');
+
+  if (stage?.requiresReason && !args.lostReason) {
+    throw new Error('A lostReason is required for this stage.');
+  }
+  if (stage?.requiresDate && !args.notNowUntil) {
+    throw new Error('A notNowUntil date is required for this stage.');
+  }
+
+  const isLost = stage?.type === 'Lost' || toStage === 'Lost';
+  const isNotNow = stage?.type === 'NotNow' || toStage === 'Not Now';
+  const isWon = stage?.type === 'Won' || toStage === 'Won';
+  const isReplied = stage?.type === 'Replied' || toStage === 'Replied';
+  const validationStage = isLost ? 'Lost' : isNotNow ? 'Not Now' : toStage;
+  const validation = validateStageTransition(validationStage as LeadStage, {
+    lostReason: args.lostReason as any,
+    notNowUntil: args.notNowUntil,
+  });
+  if (!validation.isValid) {
+    throw new Error(validation.error || 'Invalid lead stage transition.');
+  }
+
+  const nowIso = new Date().toISOString();
+  const today = todayIsoDate();
+  const fromStage = existing.stage;
+  const channelType = channel ? getChannelType(channel) : undefined;
+
+  const updatedChannels = (existing.channels || []).map((contact) => {
+    const matchesChannel =
+      contact.channelId === channelId ||
+      (!contact.channelId && channelType && contact.type === channelType);
+    if (!matchesChannel) return contact;
+    return {
+      ...contact,
+      channelId,
+      ...(stage?.id ? { stageId: stage.id } : {}),
+      ...(isReplied ? { status: 'Replied' } : toStage === 'Contacted' ? { status: 'Contacted', lastContactedAt: today } : {}),
+    };
+  });
+
+  const updated: Lead = {
+    ...existing,
+    stage: toStage as LeadStage,
+    channelId,
+    ...(stage?.id ? { channelStageId: stage.id } : {}),
+    channels: updatedChannels,
+    lostReason: isLost ? (args.lostReason as any) : undefined,
+    notNowUntil: isNotNow ? args.notNowUntil : undefined,
+    contactedAt: toStage === 'Contacted' && !existing.contactedAt ? today : existing.contactedAt,
+    repliedAt: toStage === 'Replied' && !existing.repliedAt ? today : existing.repliedAt,
+    auditSentAt: toStage === 'Audit Sent' && !existing.auditSentAt ? today : existing.auditSentAt,
+    conceptShownAt: toStage === 'Concept Shown' && !existing.conceptShownAt ? today : existing.conceptShownAt,
+    interestedAt: toStage === 'Interested' && !existing.interestedAt ? today : existing.interestedAt,
+    proposalSentAt: toStage === 'Proposal Sent' && !existing.proposalSentAt ? today : existing.proposalSentAt,
+    wonAt: isWon && !existing.wonAt ? today : existing.wonAt,
+    lastActivityAt: nowIso,
+  };
+
+  const alreadyAtTarget =
+    fromStage === toStage &&
+    existing.channelId === channelId &&
+    (!stage?.id || existing.channelStageId === stage.id);
+  if (alreadyAtTarget) return { lead: existing, createdTasks: [] };
+
+  await store.upsertRecord('leads', updated);
+
+  const tasks = [...allTasks];
+  const pendingTasks = tasks.filter((task) => task.leadId === existing.id && task.status === 'Pending');
+  const isSequenceTask = (task: FollowUpTask) =>
+    Boolean(task.sourceTag?.startsWith('Sequence step')) || task.sequenceStepNumber !== undefined;
+
+  // Match the dashboard lifecycle: leaving a stage cancels its stage/sequence work.
+  const cancelIds = new Set<string>();
+  if (fromStage && fromStage !== toStage) {
+    for (const task of pendingTasks) {
+      if (task.stageName?.toLowerCase() === fromStage.toLowerCase() || isSequenceTask(task)) {
+        cancelIds.add(task.id);
+      }
+    }
+  }
+  if (isReplied || isNotNow) {
+    for (const task of pendingTasks) if (isSequenceTask(task)) cancelIds.add(task.id);
+  }
+  if (isWon || isLost) {
+    for (const task of pendingTasks) cancelIds.add(task.id);
+  }
+  for (const task of tasks) {
+    if (cancelIds.has(task.id)) {
+      await store.upsertRecord('tasks', { ...task, status: 'Cancelled' });
+    }
+  }
+
+  const createdTasks: FollowUpTask[] = [];
+
+  if (isNotNow && args.notNowUntil) {
+    const reminder: FollowUpTask = {
+      id: makeId('task'),
+      leadId: updated.id,
+      leadBusinessName: updated.businessName,
+      taskText: \`Follow up with \${updated.businessName} (Post-pause check-in)\`,
+      channelType: channelType as any,
+      channelId,
+      channelName: channel?.name || 'Email',
+      stageId: stage?.id,
+      stageName: toStage,
+      dueDate: args.notNowUntil,
+      priority: 'Normal',
+      sourceTag: 'Not Now date',
+      status: 'Pending',
+      createdAt: today,
+      assignedTo: updated.assignedTo || actor.displayName,
+      isDemo: Boolean(updated.isDemo),
+    };
+    await store.upsertRecord('tasks', reminder);
+    createdTasks.push(reminder);
+    tasks.unshift(reminder);
+  } else if (!isWon && !isLost && !isReplied && stage?.type === 'Open' && channel?.active !== false && !channel?.isArchived) {
+    const suppressed = (updated.channels || []).some((contact) =>
+      contact.value && checkIsSuppressed(contact.value, suppressionList).suppressed
+    );
+    if (!suppressed) {
+      const activeSequences = (sequences as any[])
+        .filter((sequence) =>
+          sequence.isActive &&
+          sequence.channelId === channelId &&
+          (sequence.stageId === stage.id || sequence.stageName?.toLowerCase() === stage.name.toLowerCase()) &&
+          Array.isArray(sequence.steps) &&
+          sequence.steps.length > 0
+        )
+        .sort((a, b) => Number(b.versionNumber || 0) - Number(a.versionNumber || 0));
+      const sequence = activeSequences[0];
+
+      if (sequence) {
+        for (const step of sequence.steps) {
+          const stepNumber = Number(step.stepNumber);
+          const duplicate = tasks.find((task) =>
+            task.leadId === updated.id &&
+            (task.stageId === stage.id || task.stageName?.toLowerCase() === stage.name.toLowerCase()) &&
+            task.sequenceStepNumber === stepNumber &&
+            task.status !== 'Cancelled'
+          );
+          if (duplicate) continue;
+
+          const dueDate = calculateSequenceDueDate(
+            new Date(),
+            Number(step.delayValue || 0),
+            step.delayUnit === 'hours' ? 'hours' : 'days',
+            sequence.timezone || 'Asia/Dhaka',
+            sequence.skipWeekends !== false,
+          );
+          const task: FollowUpTask = {
+            id: makeId('task'),
+            leadId: updated.id,
+            leadBusinessName: updated.businessName,
+            channelId: channel.id,
+            channelName: channel.name,
+            channelType: getChannelType(channel) as any,
+            stageId: stage.id,
+            stageName: stage.name,
+            sequenceStepNumber: stepNumber,
+            sequenceVersionId: sequence.id,
+            taskText: evaluateSequenceTemplate(step.titleTemplate, updated),
+            note: step.noteTemplate ? evaluateSequenceTemplate(step.noteTemplate, updated) : undefined,
+            dueDate,
+            priority: step.priority || 'Normal',
+            sourceTag: \`Sequence step \${stepNumber} (\${channel.name})\`,
+            status: 'Pending',
+            createdAt: today,
+            assignedTo: updated.assignedTo || actor.displayName,
+            isDemo: Boolean(updated.isDemo),
+          };
+          await store.upsertRecord('tasks', task);
+          createdTasks.push(task);
+          tasks.unshift(task);
+        }
+      }
+    }
+  }
+
+  await store.upsertRecord('leadActivities', {
+    id: makeId('act'),
+    leadId: updated.id,
+    type: 'stage_changed',
+    fromStage,
+    toStage: updated.stage,
+    text: \`Stage moved from "\${fromStage}" to "\${updated.stage}" by \${actor.displayName}.\`,
+    createdAt: nowIso,
+    createdBy: actor.displayName,
+  });
+
+  return { lead: updated, createdTasks };
+}
+
 
 export const salesCrmTools: McpToolDefinition[] = [
   {
@@ -330,7 +626,7 @@ export const salesCrmTools: McpToolDefinition[] = [
     name: 'move_lead_stage',
     title: 'Move Lead Stage',
     description:
-      'Transitions a lead to a target stage while enforcing Lost reason and Not Now date rules (validateStageTransition), logging stage change activity, and scheduling Not Now reminder tasks.',
+      'Transitions a lead in the global and channel pipeline, validates Lost/Not Now rules, synchronizes contact-channel status, and applies follow-up sequence automation.',
     moduleId: 'leads',
     actionType: 'write',
     allowedRoles: SALES_WRITE_ROLES,
@@ -346,65 +642,8 @@ export const salesCrmTools: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: async (args, { actor, store }) => {
-      const check = validateStageTransition(args.toStage as LeadStage, {
-        lostReason: args.lostReason,
-        notNowUntil: args.notNowUntil,
-      });
-      if (!check.isValid) {
-        throw new Error(check.error || 'Invalid lead stage transition.');
-      }
-
-      const leads = (await store.listCollection('leads')) as Lead[];
-      const existing = leads.find((l) => l.id === args.leadId);
-      if (!existing) throw new Error(`Lead "${args.leadId}" not found.`);
-
-      const fromStage = existing.stage;
-      const nowIso = new Date().toISOString();
-      const today = todayIsoDate();
-
-      const updated: Lead = {
-        ...existing,
-        stage: args.toStage as LeadStage,
-        lostReason: args.toStage === 'Lost' ? args.lostReason : existing.lostReason,
-        notNowUntil: args.toStage === 'Not Now' ? args.notNowUntil : existing.notNowUntil,
-        contactedAt: args.toStage === 'Contacted' && !existing.contactedAt ? today : existing.contactedAt,
-        repliedAt: args.toStage === 'Replied' && !existing.repliedAt ? today : existing.repliedAt,
-        auditSentAt: args.toStage === 'Audit Sent' && !existing.auditSentAt ? today : existing.auditSentAt,
-        conceptShownAt: args.toStage === 'Concept Shown' && !existing.conceptShownAt ? today : existing.conceptShownAt,
-        interestedAt: args.toStage === 'Interested' && !existing.interestedAt ? today : existing.interestedAt,
-        proposalSentAt: args.toStage === 'Proposal Sent' && !existing.proposalSentAt ? today : existing.proposalSentAt,
-        wonAt: args.toStage === 'Won' && !existing.wonAt ? today : existing.wonAt,
-        lastActivityAt: nowIso,
-      };
-
-      await store.upsertRecord('leads', updated);
-      await store.upsertRecord('leadActivities', {
-        id: makeId('act'),
-        leadId: updated.id,
-        type: 'stage_changed',
-        fromStage,
-        toStage: updated.stage,
-        text: `Stage moved from "${fromStage}" to "${updated.stage}" by ${actor.displayName}.`,
-        createdAt: nowIso,
-        createdBy: actor.displayName,
-      });
-
-      if (args.toStage === 'Not Now' && args.notNowUntil) {
-        await store.upsertRecord('tasks', {
-          id: makeId('task'),
-          leadId: updated.id,
-          leadBusinessName: updated.businessName,
-          taskText: `Follow up with ${updated.businessName} (Not Now reminder)`,
-          dueDate: args.notNowUntil,
-          priority: 'Normal',
-          sourceTag: 'Not Now date',
-          status: 'Pending',
-          createdAt: today,
-          assignedTo: updated.assignedTo || actor.displayName,
-        });
-      }
-
-      return updated;
+      const result = await applyLeadStageTransition(args, { actor, store });
+      return result.lead;
     },
   },
   {
@@ -699,7 +938,7 @@ export const salesCrmTools: McpToolDefinition[] = [
   {
     name: 'move_lead_channel_stage',
     title: 'Move Lead Channel Pipeline Stage',
-    description: 'Moves a lead across a configured channel pipeline stage, validating Lost/Not Now requirements.',
+    description: 'Moves a lead across a configured channel stage and synchronizes its global CRM stage, channel metadata, activity, milestone timestamps, and follow-up automation.',
     moduleId: 'pipeline',
     actionType: 'write',
     allowedRoles: ADMIN_AM_ROLES,
@@ -709,46 +948,15 @@ export const salesCrmTools: McpToolDefinition[] = [
         leadId: { type: 'string', minLength: 1 },
         channelId: { type: 'string', minLength: 1 },
         channelStageId: { type: 'string', minLength: 1 },
-        lostReason: { type: 'string' },
-        notNowUntil: { type: 'string' },
+        lostReason: { type: 'string', enum: ['Price', 'Trust', 'No need', 'Existing agency', 'No reply', 'Other'] },
+        notNowUntil: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' },
       },
       required: ['leadId', 'channelId', 'channelStageId'],
       additionalProperties: false,
     },
     handler: async (args, { actor, store }) => {
-      const [leads, stages] = await Promise.all([
-        store.listCollection('leads') as Promise<Lead[]>,
-        store.listCollection('channelStages'),
-      ]);
-      const lead = leads.find((l) => l.id === args.leadId);
-      if (!lead) throw new Error(`Lead "${args.leadId}" not found.`);
-      const stage = stages.find((s: any) => s.id === args.channelStageId && s.channelId === args.channelId);
-      if (!stage) throw new Error(`Channel stage "${args.channelStageId}" not found.`);
-      if (stage.type === 'Lost' && !args.lostReason) {
-        throw new Error('A lostReason is required for a Lost stage.');
-      }
-      if (stage.type === 'NotNow' && !args.notNowUntil) {
-        throw new Error('A notNowUntil date is required for a Not Now stage.');
-      }
-
-      const updated: Lead = {
-        ...lead,
-        channelId: args.channelId,
-        channelStageId: args.channelStageId,
-        lostReason: args.lostReason || lead.lostReason,
-        notNowUntil: args.notNowUntil || lead.notNowUntil,
-        lastActivityAt: new Date().toISOString(),
-      };
-      await store.upsertRecord('leads', updated);
-      await store.upsertRecord('leadActivities', {
-        id: makeId('act'),
-        leadId: updated.id,
-        type: 'stage_changed',
-        text: `Moved to channel stage "${stage.name}" by ${actor.displayName}.`,
-        createdAt: new Date().toISOString(),
-        createdBy: actor.displayName,
-      });
-      return updated;
+      const result = await applyLeadStageTransition(args, { actor, store });
+      return result.lead;
     },
   },
   {
