@@ -686,7 +686,10 @@ export const salesCrmTools: McpToolDefinition[] = [
           stages: chStages.map((st: any) => ({
             stage: st,
             leads: leads.filter(
-              (l) => !l.archivedAt && (l.channelStageId === st.id || l.stage === st.name)
+              (l) =>
+                !l.archivedAt &&
+                (l.channelStageId === st.id ||
+                  (l.stage === st.name && (l.channelId === ch.id || !l.channelId)))
             ),
           })),
         };
