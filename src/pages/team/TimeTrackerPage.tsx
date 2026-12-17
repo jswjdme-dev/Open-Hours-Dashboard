@@ -94,9 +94,11 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
     setTimeEntries(entries);
     setResolvedMemberId(activeMemberId);
     setIdentityError(
-      activeMemberId || !isSupabaseAuth
+      activeMemberId
         ? null
-        : 'This login is not linked to an active Team Member profile. An Admin must link your Supabase login in Team Members before you can track time.'
+        : isSupabaseAuth
+          ? 'This login is not linked to an active Team Member profile. An Admin must link your Supabase login in Team Members before you can track time.'
+          : 'No active Team Member profile is available for this Time Tracker session.'
     );
     setFilterMemberId(activeMemberId || 'all');
     setActiveTimer(running);
