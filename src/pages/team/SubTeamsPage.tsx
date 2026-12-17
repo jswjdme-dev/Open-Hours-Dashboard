@@ -61,7 +61,6 @@ import {
   createTeamRequest,
   reviewTeamRequest,
   triggerSubTeamCheckIn,
-  runAllDueSubTeamCheckIns,
   getSubTeamOverviewMetrics,
   SubTeamOverviewMetrics,
   getTeamMembers,
