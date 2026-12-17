@@ -804,6 +804,7 @@ export async function listCanonicalTeamMembers(userClient: SupabaseClient): Prom
     return {
       ...legacy,
       id: String(row.id),
+      authUserId: row.user_id || null,
       name: row.name || profile?.display_name || legacy.name || 'Team member',
       email: row.email || legacy.email || '',
       role,
@@ -874,7 +875,9 @@ export async function upsertCanonicalTeamMember(
   if (savedResult.data?.user_id) {
     const profilePatch: Record<string, any> = {
       role: roleValue,
-      is_active: status === 'active',
+      // Invited accounts remain active in profiles so they can sign in after
+      // the admin shares the credentials; only deactivation blocks access.
+      is_active: status !== 'deactivated',
       permissions: record.permissions || {},
     };
     const profileResult = await userClient
@@ -885,7 +888,8 @@ export async function upsertCanonicalTeamMember(
   }
 
   // Preserve optional governance metadata, including restricted hourly cost rates.
-  const metadata = { ...record, role, status: status === 'active' ? 'Active' : status === 'invited' ? 'Invited' : 'Deactivated' };
+  const { authUserId: _authUserId, ...recordMetadata } = record as TeamMemberProfile & { authUserId?: string | null };
+  const metadata = { ...recordMetadata, role, status: status === 'active' ? 'Active' : status === 'invited' ? 'Invited' : 'Deactivated' };
   const { workspaceRow, privateRows: restrictedRows } = toWorkspaceStorageRows('teamMembers', metadata);
   const workspaceSave = await userClient
     .from('mcp_workspace_records')
