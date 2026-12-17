@@ -1011,9 +1011,12 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
       if (!member) throw new Error(`Team member "${payload.memberId}" not found.`);
       const nextRole = payload.role || member.role;
       const roleChanged = Boolean(payload.role && payload.role !== member.role);
-      const basePermissions = roleChanged
+      const hasStoredPermissions = Boolean(
+        member.permissions && Object.keys(member.permissions).length > 0
+      );
+      const basePermissions = roleChanged || !hasStoredPermissions
         ? getTeamMemberRolePermissionDefaults(nextRole)
-        : (member.permissions || getTeamMemberRolePermissionDefaults(nextRole));
+        : member.permissions;
       const requestedPermissions = payload.permissions || {};
       const nextPermissions = {
         ...basePermissions,
