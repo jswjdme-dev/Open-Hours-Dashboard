@@ -44,7 +44,7 @@ import {
   FileItem,
   Meeting,
   ClientMonthlyReport,
-  InAppNotification,
+  type InAppNotification,
 } from '../types/index.ts';
 import {
   getClientPortalViewModel,
