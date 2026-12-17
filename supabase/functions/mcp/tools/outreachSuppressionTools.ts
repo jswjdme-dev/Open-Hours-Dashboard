@@ -103,9 +103,26 @@ export const outreachSuppressionTools: McpToolDefinition[] = [
     },
     handler: async (args, { store }) => {
       const stages = await store.listCollection('channelStages');
-      return stages
+      const visible = stages
         .filter((s: any) => !s.isArchived && (!args.channelId || s.channelId === args.channelId))
         .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0));
+      const byName = new Map<string, any>();
+      for (const stage of visible) {
+        const key = `${stage.channelId}::${String(stage.name || '').trim().toLowerCase()}`;
+        const existing = byName.get(key);
+        const slug = String(stage.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+        const isStableDefault = stage.id === `stg_${stage.channelId}_${slug}`;
+        const existingSlug = existing
+          ? String(existing.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+          : '';
+        const existingIsStableDefault = existing
+          ? existing.id === `stg_${existing.channelId}_${existingSlug}`
+          : false;
+        if (!existing || (isStableDefault && !existingIsStableDefault)) byName.set(key, stage);
+      }
+      return [...byName.values()].sort((a: any, b: any) =>
+        (a.order ?? 0) - (b.order ?? 0) || String(a.name).localeCompare(String(b.name))
+      );
     },
   },
   {
@@ -130,16 +147,38 @@ export const outreachSuppressionTools: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: async (args, { store }) => {
+      const stages = await store.listCollection('channelStages');
+      const existing = args.id
+        ? stages.find((item: any) => item.id === args.id && item.channelId === args.channelId)
+        : null;
+      if (args.id && !existing) {
+        throw new Error(`Pipeline stage "${args.id}" was not found in this channel.`);
+      }
+      const normalizedName = String(args.name).trim().toLowerCase();
+      const duplicate = stages.find((item: any) =>
+        !item.isArchived &&
+        item.channelId === args.channelId &&
+        item.id !== existing?.id &&
+        String(item.name || '').trim().toLowerCase() === normalizedName
+      );
+      if (duplicate) {
+        throw new Error(`A stage named "${duplicate.name}" already exists for this channel.`);
+      }
+
+      const nextOrder = stages
+        .filter((item: any) => item.channelId === args.channelId && !item.isArchived && item.id !== existing?.id)
+        .reduce((max: number, item: any) => Math.max(max, Number(item.order ?? -1)), -1) + 1;
       const stage = {
-        id: args.id || makeId('cst'),
+        ...(existing || {}),
+        id: existing?.id || makeId('cst'),
         channelId: args.channelId,
-        name: args.name,
+        name: String(args.name).trim(),
         type: args.type,
-        order: args.order ?? 0,
+        order: args.order ?? existing?.order ?? nextOrder,
         requiresReason: Boolean(args.requiresReason),
         requiresDate: Boolean(args.requiresDate),
         isArchived: false,
-        createdAt: todayIsoDate(),
+        createdAt: existing?.createdAt || todayIsoDate(),
         updatedAt: new Date().toISOString(),
       };
       await store.upsertRecord('channelStages', stage);
