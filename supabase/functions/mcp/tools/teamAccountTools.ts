@@ -127,7 +127,7 @@ export const teamAccountTools: McpToolDefinition[] = [
 
       const memberResult = await authAdminClient
         .from('team_members')
-        .select('id,user_id,name,email,job_title,status,weekly_capacity_hours,start_date,permissions,deactivated_at')
+        .select('id,user_id,name,email,job_title,status,weekly_capacity_hours,start_date,permissions,invited_at,deactivated_at')
         .eq('id', payload.memberId)
         .maybeSingle();
       if (memberResult.error) throw new Error('Could not load the team member: ' + memberResult.error.message);
