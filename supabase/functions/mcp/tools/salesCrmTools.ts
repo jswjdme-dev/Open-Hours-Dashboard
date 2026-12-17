@@ -331,6 +331,23 @@ async function applyLeadStageTransition(
 }
 
 
+function getStableDefaultChannelStageId(channelId: string, stageName: string): string {
+  const legacySuffixes: Record<string, string> = {
+    'new lead': '0',
+    contacted: '1',
+    replied: '2',
+    'audit sent': '3',
+    'proposal sent': '4',
+    won: '5',
+    lost: '6',
+    'not now': '7',
+  };
+  const normalizedName = String(stageName || '').trim().toLowerCase();
+  const slug = normalizedName.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const suffix = legacySuffixes[normalizedName] ?? slug;
+  return `stg_${channelId}_${suffix}`;
+}
+
 export const salesCrmTools: McpToolDefinition[] = [
   {
     name: 'list_leads',
@@ -927,13 +944,9 @@ export const salesCrmTools: McpToolDefinition[] = [
         for (const stage of sortedStages) {
           const key = String(stage.name || '').trim().toLowerCase();
           const existing = byName.get(key);
-          const slug = String(stage.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-          const stableDefault = stage.id === `stg_${ch.id}_${slug}`;
-          const existingSlug = existing
-            ? String(existing.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
-            : '';
+          const stableDefault = stage.id === getStableDefaultChannelStageId(ch.id, stage.name);
           const existingStableDefault = existing
-            ? existing.id === `stg_${ch.id}_${existingSlug}`
+            ? existing.id === getStableDefaultChannelStageId(ch.id, existing.name)
             : false;
           if (
             !existing ||
