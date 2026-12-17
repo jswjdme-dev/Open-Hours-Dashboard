@@ -209,7 +209,10 @@ export const identityAndOverviewTools: McpToolDefinition[] = [
 
       const visible = notifications.filter((notification: any) =>
         recipientVisible(notification) &&
-        (!notification.targetRole || notification.targetRole === actor.role || actor.role === 'Admin')
+        (!notification.targetRole ||
+          String(notification.targetRole).toLowerCase().replace(/[_-]/g, ' ').trim() ===
+            String(actor.role).toLowerCase().replace(/[_-]/g, ' ').trim() ||
+          actor.role === 'Admin')
       );
       const receiptIds = store.listNotificationReadReceiptIds
         ? new Set(await store.listNotificationReadReceiptIds(actor.userId, visible.map((n: any) => n.id)))
