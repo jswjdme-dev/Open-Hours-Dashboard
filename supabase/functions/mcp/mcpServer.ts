@@ -249,6 +249,15 @@ async function handleJsonRpcMessage(
               replayed: false,
             };
 
+      // MCP structuredContent must be an object. Several read tools naturally
+      // return arrays; passing a top-level array here causes some clients to
+      // reject an otherwise successful call as an unknown tool failure.
+      // Normalize every array result to the same pagination-like envelope used
+      // by list_leads/list_tasks, preserving the array rows and their count.
+      const normalizedResult = Array.isArray(result)
+        ? { items: result, total: result.length }
+        : result;
+
       await writeMcpAuditEntry(store, {
         actor,
         toolName: tool.name,
@@ -263,12 +272,14 @@ async function handleJsonRpcMessage(
           validatedArgs.paymentId,
         status: 'success',
         args: validatedArgs,
-        result: { ...((typeof result === 'object' && result) || {}), idempotencyReplayed: replayed },
+        result: { ...((typeof normalizedResult === 'object' && normalizedResult) || {}), idempotencyReplayed: replayed },
         confirmationId: result?.confirmationId,
         idempotencyKey,
       });
 
-      const payload = replayed ? { ...result, _idempotencyReplayed: true } : result;
+      const payload = replayed
+        ? { ...((typeof normalizedResult === 'object' && normalizedResult) || { value: normalizedResult }), _idempotencyReplayed: true }
+        : normalizedResult;
       return jsonRpcResult(
         id,
         {
