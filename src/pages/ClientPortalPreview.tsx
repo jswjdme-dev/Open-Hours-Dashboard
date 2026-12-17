@@ -44,6 +44,7 @@ import {
   FileItem,
   Meeting,
   ClientMonthlyReport,
+  InAppNotification,
 } from '../types/index.ts';
 import {
   getClientPortalViewModel,
@@ -59,6 +60,9 @@ import {
   dismissClientWelcomeMoment,
   updateClientGoogleReviewLink,
   markWelcomeSeen,
+  getNotifications,
+  markNotificationRead,
+  markAllNotificationsRead,
 } from '../data/repo.ts';
 import { GoogleReviewQrModal } from '../components/clients/GoogleReviewQrModal.tsx';
 import {
@@ -100,8 +104,10 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
   onExitPreview,
   isPreview = true,
 }) => {
-  const { isSupabaseAuth, signOut } = useAuth();
+  const { isSupabaseAuth, user, profile, signOut } = useAuth();
   const [data, setData] = useState<ClientPortalViewModel | null>(null);
+  const [portalNotifications, setPortalNotifications] = useState<InAppNotification[]>([]);
+  const notificationHydrationClientRef = useRef<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<PortalTab>('home');
@@ -274,6 +280,91 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
       setDemoActionLoading(false);
     }
   };
+
+  const loadPortalNotifications = async () => {
+    try {
+      const profileClientId = profile?.client_id || profile?.target_entity_id || null;
+      const isLinkedClientSession = Boolean(
+        !isPreview &&
+        isSupabaseAuth &&
+        user?.id &&
+        profile?.role === 'Client' &&
+        profileClientId &&
+        profileClientId === clientId
+      );
+
+      // Admin previews are entity-scoped but cannot persist read receipts.
+      if (!isPreview && !isLinkedClientSession) {
+        setPortalNotifications([]);
+        return;
+      }
+
+      if (!isPreview && isLinkedClientSession &&
+          notificationHydrationClientRef.current !== clientId) {
+        notificationHydrationClientRef.current = clientId;
+        const hydration = await hydrateWorkspaceFromSupabase();
+        if (!hydration.connected) {
+          notificationHydrationClientRef.current = null;
+          throw new Error('Unable to refresh your portal notifications right now.');
+        }
+      }
+
+      const list = await getNotifications(
+        clientId,
+        isLinkedClientSession ? user?.id : null,
+        false,
+        'Client',
+        Boolean(isLinkedClientSession && isSupabaseAuth)
+      );
+      setPortalNotifications(list);
+    } catch (error) {
+      setPortalNotifications([]);
+      console.error('Client portal notification load failed:', error);
+    }
+  };
+
+  const handleMarkClientNotificationRead = async (notificationId: string) => {
+    const profileClientId = profile?.client_id || profile?.target_entity_id || null;
+    if (
+      isPreview ||
+      !isSupabaseAuth ||
+      !user?.id ||
+      profile?.role !== 'Client' ||
+      profileClientId !== clientId
+    ) {
+      return;
+    }
+
+    await markNotificationRead(notificationId, clientId, user.id, false, 'Client', true);
+    await loadPortalNotifications();
+  };
+
+  const handleMarkAllClientNotificationsRead = async () => {
+    const profileClientId = profile?.client_id || profile?.target_entity_id || null;
+    if (
+      isPreview ||
+      !isSupabaseAuth ||
+      !user?.id ||
+      profile?.role !== 'Client' ||
+      profileClientId !== clientId
+    ) {
+      return;
+    }
+
+    await markAllNotificationsRead(clientId, user.id, false, 'Client', true);
+    await loadPortalNotifications();
+  };
+
+  useEffect(() => {
+    void loadPortalNotifications();
+    const refresh = () => void loadPortalNotifications();
+    window.addEventListener('focus', refresh);
+    const refreshInterval = window.setInterval(refresh, 60_000);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      window.clearInterval(refreshInterval);
+    };
+  }, [clientId, isPreview, isSupabaseAuth, user?.id, profile?.role, profile?.client_id, profile?.target_entity_id]);
 
   const loadPortalData = async () => {
     setLoading(true);
@@ -599,6 +690,10 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
         onReplayWelcome={() => setShowWelcomeFlow(true)}
         onExitPreview={onExitPreview}
         onSignOut={signOut}
+        notifications={portalNotifications}
+        canManageNotifications={!isPreview && isSupabaseAuth && profile?.role === 'Client' && Boolean(user?.id) && (profile?.client_id || profile?.target_entity_id) === clientId}
+        onMarkNotificationRead={handleMarkClientNotificationRead}
+        onMarkAllNotificationsRead={handleMarkAllClientNotificationsRead}
         disableTabAnimation={loading || Boolean(loadError) || !data}
       >
         {loading ? (
