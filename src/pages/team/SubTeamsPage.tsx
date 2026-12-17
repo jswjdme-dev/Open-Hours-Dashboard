@@ -61,6 +61,7 @@ import {
   createTeamRequest,
   reviewTeamRequest,
   triggerSubTeamCheckIn,
+  runAllDueSubTeamCheckIns,
   getSubTeamOverviewMetrics,
   SubTeamOverviewMetrics,
   getTeamMembers,
@@ -200,6 +201,7 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
   const loadData = async () => {
     setLoading(true);
     try {
+      await runAllDueSubTeamCheckIns('System');
       const [sts, stm, stc, members, clients, projs, entries] = await Promise.all([
         getSubTeams(),
         getAllSubTeamMembers(),
@@ -637,7 +639,8 @@ export const SubTeamsPage: React.FC<SubTeamsPageProps> = ({
           dueDate: reqDueDate,
           priority: reqPriority,
         },
-        actorName
+        actorName,
+        currentRole
       );
       showToast(`Request "${created.title}" dispatched.`);
       setCreateRequestModalOpen(false);
