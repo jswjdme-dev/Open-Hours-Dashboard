@@ -17,6 +17,7 @@ import {
   X,
   ArrowRight,
   ShieldAlert,
+  KeyRound,
 } from 'lucide-react';
 import {
   TeamMemberProfile,
@@ -32,9 +33,12 @@ import {
   deactivateTeamMember,
   getTimeEntries,
   getTasks,
+  prepareTeamMemberLogin,
+  confirmTeamMemberLogin,
 } from '../../data/repo.ts';
 import { getRolePermissionDefaults } from '../../lib/team.ts';
 import { NAVIGATION_CONFIG } from '../../config/navigation.ts';
+import { GeneratedCredentialModal } from '../../components/auth/GeneratedCredentialModal.tsx';
 
 interface TeamMembersPageProps {
   currentRole: Role;
@@ -74,6 +78,13 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
   const [formHideFromClients, setFormHideFromClients] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [provisioningMemberId, setProvisioningMemberId] = useState<string | null>(null);
+  const [createdCredModal, setCreatedCredModal] = useState<{
+    loginId: string;
+    plaintext: string;
+    name: string;
+    role: string;
+  } | null>(null);
 
   const loadData = async () => {
     setLoading(true);
