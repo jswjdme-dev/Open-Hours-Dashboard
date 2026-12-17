@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowLeft,
+  Bell,
+  CheckCheck,
   BarChart3,
   CheckSquare,
   ChevronDown,
@@ -15,6 +17,7 @@ import {
 } from 'lucide-react';
 import { LogoMark } from '../common/LogoMark.tsx';
 import { PortalTheme } from '../../lib/branding.ts';
+import { InAppNotification } from '../../types/index.ts';
 import {
   PORTAL_NAV_ITEMS,
   PORTAL_SHELL_MOTION,
@@ -37,6 +40,10 @@ export interface PortalShellProps {
   onReplayWelcome: () => void;
   onExitPreview: () => void;
   onSignOut: () => void;
+  notifications?: InAppNotification[];
+  canManageNotifications?: boolean;
+  onMarkNotificationRead?: (id: string) => Promise<void>;
+  onMarkAllNotificationsRead?: () => Promise<void>;
   disableTabAnimation?: boolean;
   children: React.ReactNode;
 }
@@ -70,13 +77,20 @@ export const PortalShell: React.FC<PortalShellProps> = ({
   onReplayWelcome,
   onExitPreview,
   onSignOut,
+  notifications = [],
+  canManageNotifications = false,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
   disableTabAnimation = false,
   children,
 }) => {
   const prefersReduced = Boolean(useReducedMotion());
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const notificationsRef = useRef<HTMLDivElement | null>(null);
+  const unreadNotificationCount = notifications.filter((notification) => !notification.read).length;
 
   const navItems: PortalNavItemConfig[] = PORTAL_NAV_ITEMS.filter(
     (item) => visibleTabs[item.id]
@@ -109,6 +123,24 @@ export const PortalShell: React.FC<PortalShellProps> = ({
       window.removeEventListener('keydown', handleEsc);
     };
   }, [menuOpen]);
+
+  useEffect(() => {
+    if (!notificationsOpen || typeof window === 'undefined') return;
+    const handleOutside = (event: MouseEvent) => {
+      if (notificationsRef.current && !notificationsRef.current.contains(event.target as Node)) {
+        setNotificationsOpen(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setNotificationsOpen(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [notificationsOpen]);
 
   const initials = getInitials(ownerName || businessName);
   const displayName = ownerName?.trim() || businessName;
@@ -225,6 +257,121 @@ export const PortalShell: React.FC<PortalShellProps> = ({
                 >
                   {locationLine}
                 </span>
+              )}
+            </div>
+
+            <div className="relative shrink-0" ref={notificationsRef}>
+              <button
+                type="button"
+                onClick={() => setNotificationsOpen((previous) => !previous)}
+                aria-label={unreadNotificationCount > 0
+                  ? `Notifications, ${unreadNotificationCount} unread`
+                  : 'Notifications'}
+                aria-expanded={notificationsOpen}
+                aria-haspopup="dialog"
+                className="relative w-10 h-10 rounded-full border flex items-center justify-center transition-colors hover:bg-[var(--oh-portal-card-subtle-bg)] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+                style={{
+                  backgroundColor: 'var(--oh-portal-card-bg)',
+                  borderColor: 'var(--oh-portal-card-border)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Bell size={17} aria-hidden="true" />
+                {unreadNotificationCount > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full flex items-center justify-center text-[10px] font-bold text-white border-2 border-[var(--oh-portal-topbar-bg)]" style={{ backgroundColor: 'var(--status-danger)' }}>
+                    {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
+                  </span>
+                )}
+              </button>
+
+              {notificationsOpen && (
+                <section
+                  role="dialog"
+                  aria-label="Client portal notifications"
+                  className="absolute right-0 mt-2 w-[min(92vw,380px)] border rounded-2xl z-50 overflow-hidden"
+                  style={{
+                    backgroundColor: 'var(--oh-portal-card-bg)',
+                    borderColor: 'var(--oh-portal-card-border)',
+                    boxShadow: 'var(--oh-portal-card-shadow-hover)',
+                  }}
+                >
+                  <div className="px-4 py-3 border-b flex items-center justify-between gap-3" style={{ borderColor: 'var(--oh-portal-card-border)' }}>
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[var(--text-primary)]">Notifications</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {unreadNotificationCount > 0 ? `${unreadNotificationCount} unread` : 'You are all caught up'}
+                      </div>
+                    </div>
+                    {canManageNotifications && unreadNotificationCount > 0 && onMarkAllNotificationsRead && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await onMarkAllNotificationsRead();
+                          } catch {
+                            // Preserve the inbox if persistence fails; the parent refreshes on next focus.
+                          }
+                        }}
+                        className="shrink-0 inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                      >
+                        <CheckCheck size={13} aria-hidden="true" />
+                        Mark all read
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="max-h-[min(65vh,420px)] overflow-y-auto">
+                    {notifications.length === 0 ? (
+                      <div className="px-5 py-9 text-center">
+                        <Bell size={20} className="mx-auto mb-2 text-[var(--text-muted)]" aria-hidden="true" />
+                        <p className="text-xs font-medium text-[var(--text-primary)]">No notifications yet</p>
+                        <p className="text-[11px] text-[var(--text-muted)] mt-1">Updates from your Open Hours team will appear here.</p>
+                      </div>
+                    ) : (
+                      notifications.slice(0, 50).map((notification) => (
+                        <div
+                          key={notification.id}
+                          className="px-4 py-3 border-b last:border-b-0 flex items-start gap-2.5"
+                          style={{
+                            borderColor: 'var(--oh-portal-card-border)',
+                            backgroundColor: notification.read ? 'transparent' : 'var(--oh-portal-card-subtle-bg)',
+                          }}
+                        >
+                          <span
+                            className="mt-1.5 w-2 h-2 rounded-full shrink-0"
+                            style={{ backgroundColor: notification.read ? 'transparent' : 'var(--accent)' }}
+                            aria-hidden="true"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-[var(--text-primary)] leading-snug">{notification.title}</div>
+                            <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed mt-1 break-words">{notification.message}</p>
+                            <time className="block text-[10px] text-[var(--text-muted)] mt-1.5">{notification.createdAt}</time>
+                          </div>
+                          {canManageNotifications && !notification.read && onMarkNotificationRead && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await onMarkNotificationRead(notification.id);
+                                } catch {
+                                  // Keep current state until the next successful refresh.
+                                }
+                              }}
+                              className="shrink-0 text-[10px] font-semibold text-[var(--accent)] hover:underline cursor-pointer"
+                            >
+                              Mark read
+                            </button>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                  {!canManageNotifications && isPreview && (
+                    <div className="px-4 py-2 border-t text-[10px] text-[var(--text-muted)]" style={{ borderColor: 'var(--oh-portal-card-border)' }}>
+                      Preview mode — notification actions are disabled.
+                    </div>
+                  )}
+                </section>
               )}
             </div>
 
