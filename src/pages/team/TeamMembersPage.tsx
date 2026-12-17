@@ -214,6 +214,32 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
     await loadData();
   };
 
+  const handleCreateLogin = async (member: TeamMemberProfile) => {
+    if (member.authUserId) return;
+    try {
+      const prepared = await prepareTeamMemberLogin(member.id);
+      const summary = prepared.previewSummary || {};
+      const approved = window.confirm(
+        `Create a real Supabase Auth login for ${summary.name || member.name} (${summary.email || member.email})?\n\nA temporary password will be generated and shown once. No email will be sent; you will need to share the password securely with the team member.`
+      );
+      if (!approved) return;
+
+      setProvisioningMemberId(member.id);
+      const created = await confirmTeamMemberLogin(member.id, prepared.confirmationToken);
+      setCreatedCredModal({
+        loginId: created.email,
+        plaintext: created.temporaryPassword,
+        name: created.name,
+        role: created.role,
+      });
+      await loadData();
+    } catch (err: any) {
+      window.alert(err?.message || 'Could not create the Supabase login.');
+    } finally {
+      setProvisioningMemberId(null);
+    }
+  };
+
   const filteredMembers = members.filter((m) => {
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
