@@ -175,6 +175,11 @@ import {
   CreateWebsiteCampaignResult,
   PortalWelcomeFlowConfig,
 } from '../types/index.ts';
+import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.ts';
+import {
+  listCanonicalTeamMembers,
+  upsertCanonicalTeamMember,
+} from '../../supabase/functions/mcp/store.ts';
 import {
   DEFAULT_PORTAL_WELCOME_FLOW_CONFIG,
   PORTAL_WELCOME_STORAGE_KEY_PREFIX,
@@ -9009,11 +9014,18 @@ export function isDemoDataActive(): boolean {
 
 export async function getTeamMembers(): Promise<TeamMemberProfile[]> {
   await delay(80);
+  if (isSupabaseConfigured && supabase) {
+    return listCanonicalTeamMembers(supabase);
+  }
   return [...teamMembersStore];
 }
 
 export async function getTeamMemberById(id: string): Promise<TeamMemberProfile | null> {
   await delay(60);
+  if (isSupabaseConfigured && supabase) {
+    const found = (await listCanonicalTeamMembers(supabase)).find((member) => member.id === id);
+    return found ? { ...found } : null;
+  }
   const found = teamMembersStore.find((m) => m.id === id);
   return found ? { ...found } : null;
 }
@@ -9030,6 +9042,7 @@ export async function createTeamMember(member: {
   hideFromClients?: boolean;
 }): Promise<TeamMemberProfile> {
   await delay(150);
+  const now = new Date().toISOString();
   const initials = member.name
     .split(' ')
     .map((w) => w[0])
@@ -9038,7 +9051,9 @@ export async function createTeamMember(member: {
     .slice(0, 2);
 
   const newMember: TeamMemberProfile = {
-    id: `member_${Date.now().toString(36)}`,
+    id: typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `00000000-0000-4000-8000-${Math.floor(Math.random() * 1_000_000_000).toString().padStart(12, '0')}`,
     name: member.name,
     email: member.email,
     role: member.role,
@@ -9050,19 +9065,23 @@ export async function createTeamMember(member: {
     avatarInitials: initials || 'TM',
     permissions: member.permissions,
     hideFromClients: Boolean(member.hideFromClients),
-    invitedAt: new Date().toISOString(),
-    createdAt: new Date().toISOString(),
+    invitedAt: now,
+    createdAt: now,
     isDemo: false,
   };
 
-  teamMembersStore.unshift(newMember);
+  if (isSupabaseConfigured && supabase) {
+    await upsertCanonicalTeamMember(supabase, newMember);
+  }
 
-  // Write audit row
+  teamMembersStore = [newMember, ...teamMembersStore.filter((item) => item.id !== newMember.id)];
+
+  // A directory entry is created here; no Auth user or invitation email is provisioned.
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}`,
     leadId: 'team',
     type: 'note',
-    text: `Team member invited: ${newMember.name} (${newMember.role}, ${newMember.email}). Cost rate: ${newMember.costRatePerHour} ${newMember.costCurrency}/hr.`,
+    text: `Team member directory record created: ${newMember.name} (${newMember.role}, ${newMember.email}).`,
     createdAt: new Date().toLocaleString(),
     createdBy: 'Admin',
   });
@@ -9076,26 +9095,29 @@ export async function updateTeamMember(
   updates: Partial<TeamMemberProfile>
 ): Promise<TeamMemberProfile | null> {
   await delay(120);
+  const current = await getTeamMemberById(id);
+  if (!current) return null;
+
+  const updated = { ...current, ...updates };
+  if (isSupabaseConfigured && supabase) {
+    await upsertCanonicalTeamMember(supabase, updated);
+  }
+
   const idx = teamMembersStore.findIndex((m) => m.id === id);
-  if (idx === -1) return null;
+  if (idx >= 0) teamMembersStore[idx] = updated;
+  else teamMembersStore.unshift(updated);
 
-  teamMembersStore[idx] = {
-    ...teamMembersStore[idx],
-    ...updates,
-  };
-
-  // Write audit row
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}`,
     leadId: 'team',
     type: 'note',
-    text: `Team member ${teamMembersStore[idx].name} profile/permissions updated.`,
+    text: `Team member ${updated.name} profile/permissions updated.`,
     createdAt: new Date().toLocaleString(),
     createdBy: 'Admin',
   });
 
   saveStateToStorage();
-  return { ...teamMembersStore[idx] };
+  return { ...updated };
 }
 
 export async function updateOwnAvatar(
@@ -9145,17 +9167,27 @@ export async function updateOwnAvatar(
 
 export async function deactivateTeamMember(id: string): Promise<boolean> {
   await delay(100);
-  const idx = teamMembersStore.findIndex((m) => m.id === id);
-  if (idx === -1) return false;
+  const current = await getTeamMemberById(id);
+  if (!current) return false;
 
-  teamMembersStore[idx].status = 'Deactivated';
-  teamMembersStore[idx].deactivatedAt = new Date().toISOString();
+  const updated = {
+    ...current,
+    status: 'Deactivated' as const,
+    deactivatedAt: new Date().toISOString(),
+  };
+  if (isSupabaseConfigured && supabase) {
+    await upsertCanonicalTeamMember(supabase, updated);
+  }
+
+  const idx = teamMembersStore.findIndex((m) => m.id === id);
+  if (idx >= 0) teamMembersStore[idx] = updated;
+  else teamMembersStore.unshift(updated);
 
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}`,
     leadId: 'team',
     type: 'note',
-    text: `Team member ${teamMembersStore[idx].name} deactivated.`,
+    text: `Team member ${updated.name} deactivated.`,
     createdAt: new Date().toLocaleString(),
     createdBy: 'Admin',
   });
