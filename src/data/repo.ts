@@ -6276,9 +6276,22 @@ export async function createRequest(
   };
 
   requestsStore.unshift(newReq);
+  const client = clientsStore.find((c) => c.id === newReq.clientId);
+  if (newReq.assignedToClient && client) {
+    notificationsStore.unshift({
+      id: `notif_${newReq.id}_client_assigned`,
+      recipientId: client.id,
+      targetRole: 'Client',
+      title: 'New request from your team',
+      message: `Your team added a new request: "${newReq.title}".`,
+      read: false,
+      createdAt: new Date().toISOString(),
+      clientId: client.id,
+      isDemo: Boolean(newReq.isDemo ?? client.isDemo ?? false),
+    });
+  }
   saveStateToStorage();
 
-  const client = clientsStore.find((c) => c.id === newReq.clientId);
   emitDomainEvent(
     'request.submitted',
     {
@@ -6312,6 +6325,22 @@ export async function updateRequest(
   }
 
   requestsStore[idx] = updated;
+  if (updates.status && updates.status !== current.status && current.assignedToClient) {
+    const client = clientsStore.find((item) => item.id === current.clientId);
+    if (client) {
+      notificationsStore.unshift({
+        id: `notif_${current.id}_status_${Date.now()}`,
+        recipientId: client.id,
+        targetRole: 'Client',
+        title: 'Request status updated',
+        message: `Your team updated "${current.title}" to ${updated.status}.`,
+        read: false,
+        createdAt: new Date().toISOString(),
+        clientId: client.id,
+        isDemo: Boolean(current.isDemo ?? client.isDemo ?? false),
+      });
+    }
+  }
   saveStateToStorage();
   return updated;
 }
@@ -6332,9 +6361,35 @@ export async function addRequestComment(
     createdAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
   };
 
-  requestsStore[idx].comments.push(newComment);
+  const request = requestsStore[idx];
+  request.comments.push(newComment);
+  const client = clientsStore.find((item) => item.id === request.clientId);
+  if (comment.authorRole === 'admin' && request.assignedToClient && client) {
+    notificationsStore.unshift({
+      id: `notif_${request.id}_comment_${newComment.id}`,
+      recipientId: client.id,
+      targetRole: 'Client',
+      title: 'New comment from your team',
+      message: `Your team commented on "${request.title}": "${comment.text.slice(0, 140)}".`,
+      read: false,
+      createdAt: new Date().toISOString(),
+      clientId: client.id,
+      isDemo: Boolean(request.isDemo ?? client.isDemo ?? false),
+    });
+  } else if (comment.authorRole === 'client') {
+    notificationsStore.unshift({
+      id: `notif_${request.id}_client_comment_${newComment.id}`,
+      recipientId: client?.accountManagerId || 'member_founder',
+      title: 'Client replied to a request',
+      message: `${client?.businessName || 'A client'} commented on "${request.title}".`,
+      read: false,
+      createdAt: new Date().toISOString(),
+      clientId: request.clientId,
+      isDemo: Boolean(request.isDemo ?? client?.isDemo ?? false),
+    });
+  }
   saveStateToStorage();
-  return requestsStore[idx];
+  return request;
 }
 
 // ==========================================
@@ -6633,6 +6688,20 @@ export async function updateTicket(
   }
 
   ticketsStore[idx] = updated;
+  if (updates.status && updates.status !== current.status) {
+    const client = clientsStore.find((item) => item.id === current.clientId);
+    notificationsStore.unshift({
+      id: `notif_${current.id}_status_${Date.now()}`,
+      recipientId: current.clientId,
+      targetRole: 'Client',
+      title: 'Support ticket updated',
+      message: `Your team updated "${current.title}" to ${updated.status}.`,
+      read: false,
+      createdAt: new Date().toISOString(),
+      clientId: current.clientId,
+      isDemo: Boolean(current.isDemo ?? client?.isDemo ?? false),
+    });
+  }
   saveStateToStorage();
   return updated;
 }
@@ -6654,9 +6723,35 @@ export async function addTicketComment(
     createdAt: new Date().toISOString().replace('T', ' ').substring(0, 16),
   };
 
-  ticketsStore[idx].comments.push(newComment);
+  const ticket = ticketsStore[idx];
+  ticket.comments.push(newComment);
+  const client = clientsStore.find((item) => item.id === ticket.clientId);
+  if (comment.authorRole === 'admin' && !comment.isInternalOnly) {
+    notificationsStore.unshift({
+      id: `notif_${ticket.id}_comment_${newComment.id}`,
+      recipientId: ticket.clientId,
+      targetRole: 'Client',
+      title: 'New support reply',
+      message: `Your team replied to "${ticket.title}": "${comment.text.slice(0, 140)}".`,
+      read: false,
+      createdAt: new Date().toISOString(),
+      clientId: ticket.clientId,
+      isDemo: Boolean(ticket.isDemo ?? client?.isDemo ?? false),
+    });
+  } else if (comment.authorRole === 'client' && !comment.isInternalOnly) {
+    notificationsStore.unshift({
+      id: `notif_${ticket.id}_client_comment_${newComment.id}`,
+      recipientId: client?.accountManagerId || 'member_founder',
+      title: 'Client replied to a support ticket',
+      message: `${client?.businessName || 'A client'} replied to "${ticket.title}".`,
+      read: false,
+      createdAt: new Date().toISOString(),
+      clientId: ticket.clientId,
+      isDemo: Boolean(ticket.isDemo ?? client?.isDemo ?? false),
+    });
+  }
   saveStateToStorage();
-  return ticketsStore[idx];
+  return ticket;
 }
 
 // ==========================================
@@ -8378,6 +8473,17 @@ export async function clientPortalRaiseTicket(params: {
   };
 
   ticketsStore.unshift(newTicket);
+
+  notificationsStore.unshift({
+    id: `notif_${newTicket.id}_created_for_team`,
+    recipientId: client?.accountManagerId || 'member_founder',
+    title: 'New support ticket received',
+    message: `${client?.businessName || 'A client'} raised a ${newTicket.type.toLowerCase()} ticket: "${newTicket.title}".`,
+    read: false,
+    createdAt: now.toISOString(),
+    clientId: newTicket.clientId,
+    isDemo: false,
+  });
 
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}`,
@@ -10603,6 +10709,18 @@ export async function submitClientRequestResponse(
     text: `Client responded to request "${req.title}" with ${attachments?.length || 0} file(s) (Actor: ${actor}).`,
     createdAt: new Date().toLocaleString(),
     createdBy: actor,
+  });
+
+  const requestClient = clientsStore.find((item) => item.id === req.clientId);
+  notificationsStore.unshift({
+    id: `notif_${req.id}_client_response_${Date.now()}`,
+    recipientId: requestClient?.accountManagerId || 'member_founder',
+    title: 'Client response received',
+    message: `${requestClient?.businessName || 'A client'} submitted a response to "${req.title}" with ${attachments?.length || 0} file(s).`,
+    read: false,
+    createdAt: new Date().toISOString(),
+    clientId: req.clientId,
+    isDemo: Boolean(req.isDemo ?? requestClient?.isDemo ?? false),
   });
 
   saveStateToStorage();
