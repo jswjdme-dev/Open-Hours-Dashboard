@@ -264,6 +264,14 @@ export const outreachSuppressionTools: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: async (args, { actor, store }) => {
+      // Reject invalid IANA timezone identifiers before persisting them. An
+      // invalid zone otherwise falls through to browser/server local time and
+      // can silently schedule follow-ups on the wrong calendar day.
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: args.timezone }).format(new Date());
+      } catch {
+        throw new Error(`Invalid IANA timezone "${args.timezone}". Use a valid zone such as "Europe/Dublin" or "Asia/Dhaka".`);
+      }
       const value = { timezone: args.timezone, skipWeekends: args.skipWeekends };
       await store.saveSetting('sequence_timezone_settings', value, actor.userId);
       return value;
