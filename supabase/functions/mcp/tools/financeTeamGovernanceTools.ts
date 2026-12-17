@@ -612,12 +612,26 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
     },
     handler: async (args, { actor, store }) => {
       const entries = (await store.listCollection('timeEntries')) as TimeEntry[];
-      const filtered = entries.filter((e) => {
-        if (actor.role !== 'Admin' && actor.role !== 'Account Manager' && args.memberId && args.memberId !== actor.userId) {
-          return false;
+      const canViewAll = actor.role === 'Admin' || actor.role === 'Account Manager';
+      let requestedMemberId = args.memberId as string | undefined;
+
+      if (!canViewAll) {
+        const members = await store.listCollection('teamMembers') as any[];
+        const ownMember = members.find(
+          (item) => item.authUserId === actor.userId || item.id === actor.userId
+        );
+        if (!ownMember || ownMember.status === 'Deactivated') {
+          throw new Error('Your Supabase login is not linked to an active Team Member profile.');
         }
-        if (args.memberId && e.memberId !== args.memberId) return false;
-        if (args.clientId && e.clientId !== args.clientId) return false;
+        if (requestedMemberId && requestedMemberId !== ownMember.id) {
+          throw new Error('You can only view your own time entries.');
+        }
+        requestedMemberId = ownMember.id;
+      }
+
+      const filtered = entries.filter((entry) => {
+        if (requestedMemberId && entry.memberId !== requestedMemberId) return false;
+        if (args.clientId && entry.clientId !== args.clientId) return false;
         return true;
       });
       return paginateList(filtered, args.limit, args.offset);
@@ -642,10 +656,18 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: async (args, { actor, store }) => {
+      const members = await store.listCollection('teamMembers') as any[];
+      const member = members.find(
+        (item) => item.authUserId === actor.userId || item.id === actor.userId
+      );
+      if (!member || member.status === 'Deactivated') {
+        throw new Error('Your Supabase login is not linked to an active Team Member profile. Ask an Admin to link it in Team Members before logging time.');
+      }
+
       const nowIso = new Date().toISOString();
       const entry: TimeEntry = {
         id: makeId('time'),
-        memberId: actor.userId,
+        memberId: member.id,
         clientId: args.clientId,
         deliveryItemTitle: args.deliveryItemTitle,
         startTime: nowIso,
