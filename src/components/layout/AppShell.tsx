@@ -63,7 +63,8 @@ export const AppShell: React.FC<AppShellProps> = ({
     memberId: string | null;
     readerUserId: string | null;
     isAdmin: boolean;
-  }>({ memberId: null, readerUserId: null, isAdmin: false });
+    useRemoteReceipts: boolean;
+  }>({ memberId: null, readerUserId: null, isAdmin: false, useRemoteReceipts: false });
 
   const loadNotifications = async () => {
     try {
@@ -79,12 +80,13 @@ export const AppShell: React.FC<AppShellProps> = ({
         memberId: matchedMember?.id || null,
         readerUserId: authUserId || matchedMember?.authUserId || matchedMember?.id || null,
         isAdmin: currentRole === 'Admin',
+        useRemoteReceipts: Boolean(isSupabaseAuth && authUserId),
       };
       setNotificationScope(scope);
 
       const [list, count] = await Promise.all([
-        getNotifications(scope.memberId, scope.readerUserId, scope.isAdmin, currentRole),
-        getUnreadNotificationCount(scope.memberId, scope.readerUserId, scope.isAdmin, currentRole),
+        getNotifications(scope.memberId, scope.readerUserId, scope.isAdmin, currentRole, scope.useRemoteReceipts),
+        getUnreadNotificationCount(scope.memberId, scope.readerUserId, scope.isAdmin, currentRole, scope.useRemoteReceipts),
       ]);
       setNotifications(list);
       setUnreadCount(count);
@@ -290,7 +292,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                               notificationScope.memberId,
                               notificationScope.readerUserId,
                               notificationScope.isAdmin,
-                              currentRole
+                              currentRole,
+                              notificationScope.useRemoteReceipts
                             );
                             await loadNotifications();
                           } catch (error) {
@@ -321,7 +324,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                                   notificationScope.memberId,
                                   notificationScope.readerUserId,
                                   notificationScope.isAdmin,
-                                  currentRole
+                                  currentRole,
+                                  notificationScope.useRemoteReceipts
                                 );
                                 await loadNotifications();
                               } catch (error) {
