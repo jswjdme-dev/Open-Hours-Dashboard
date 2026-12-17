@@ -175,7 +175,6 @@ import {
   CreateWebsiteCampaignResult,
   PortalWelcomeFlowConfig,
 } from '../types/index.ts';
-import { supabase, isSupabaseConfigured } from '../lib/supabaseClient.ts';
 import {
   listCanonicalTeamMembers,
   upsertCanonicalTeamMember,
