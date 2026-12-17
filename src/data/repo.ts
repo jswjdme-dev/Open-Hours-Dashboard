@@ -12194,14 +12194,14 @@ export async function respondToTeamRequest(
   const req = teamRequestsStore.find((request) => request.id === id);
   if (!req) return null;
 
-  if (actorMemberId && req.toMemberId !== actorMemberId) {
-    throw new Error('Only the team member assigned to this request can submit its response.');
+  if (!actorMemberId || req.toMemberId !== actorMemberId) {
+    throw new Error('Only the assigned team member, with a verified member profile, can submit this response.');
   }
   if (req.status !== 'Open' && req.status !== 'Needs changes') {
     throw new Error('This request is not currently awaiting a member response.');
   }
-  if (!responseText.trim()) {
-    throw new Error('A response summary is required.');
+  if (!responseText.trim() && responseFiles.length === 0) {
+    throw new Error('Please provide a response summary or attach at least one deliverable file.');
   }
 
   const responder = teamMembersStore.find(
@@ -12232,8 +12232,8 @@ export async function respondToTeamRequest(
 
   const subTeam = subTeamsStore.find((team) => team.id === req.subTeamId && !team.archivedAt);
   if (!subTeam) throw new Error('The request’s sub-team is no longer active.');
-  if (actorRole !== 'Admin' && actorMemberId && actorMemberId !== subTeam.managerMemberId) {
-    throw new Error('Only the sub-team manager or an Admin can review this request.');
+  if (actorRole !== 'Admin' && (!actorMemberId || actorMemberId !== subTeam.managerMemberId)) {
+    throw new Error('Only the assigned sub-team manager or an Admin can review this request.');
   }
   if (req.status !== 'Submitted') {
     throw new Error('Only submitted team requests can be reviewed.');
