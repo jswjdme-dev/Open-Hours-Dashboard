@@ -364,9 +364,9 @@ export const CLINIC_ONBOARDING_REQUESTS_TEMPLATE = [
   },
   {
     type: 'Domain access' as RequestType,
-    title: 'Domain Registrar Access or DNS Confirmation',
-    description: 'DNS delegation or registrar credentials to connect the new clinic website upon launch.',
-    exampleHelpText: 'Blacknight, GoDaddy, Cloudflare, or Namecheap credentials/delegate link.',
+    title: 'Domain DNS Access or Delegation',
+    description: 'Provide the required DNS records, or grant limited delegated access so the website can be connected at launch.',
+    exampleHelpText: 'Add the requested DNS records yourself or invite Open Hours through your provider’s delegated-access feature (Blacknight, GoDaddy, Cloudflare, Namecheap). Never share passwords, 2FA/MFA codes, API keys, or recovery codes.',
     assignedToClient: true,
   },
   {
