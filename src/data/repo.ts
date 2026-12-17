@@ -12111,7 +12111,8 @@ export async function getTeamRequestById(id: string): Promise<TeamRequest | null
 
 export async function createTeamRequest(
   data: Omit<TeamRequest, 'id' | 'status' | 'createdAt' | 'responseText' | 'responseFiles' | 'respondedAt' | 'reviewedAt'>,
-  actor = 'Admin'
+  actor = 'Admin',
+  actorRole?: Role | string
 ): Promise<TeamRequest> {
   await delay(100);
   const subTeam = subTeamsStore.find((team) => team.id === data.subTeamId && !team.archivedAt);
@@ -12121,6 +12122,9 @@ export async function createTeamRequest(
     (member) => member.id === data.fromMemberId && member.status === 'Active' && !member.deactivatedAt
   );
   if (!fromMember) throw new Error('The request sender must be an active Team Member.');
+  if (actorRole !== 'Admin' && fromMember.id !== subTeam.managerMemberId) {
+    throw new Error('Only the assigned sub-team manager or an Admin can create a request for this pod.');
+  }
 
   const toMember = teamMembersStore.find(
     (member) => member.id === data.toMemberId && member.status === 'Active' && !member.deactivatedAt
