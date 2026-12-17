@@ -83,11 +83,13 @@ export default function App() {
   const [preselectedTemplateId, setPreselectedTemplateId] = useState<string | null>(null);
   const lastAuthUserIdRef = useRef<string | null>(null);
 
-  // Effective role: when previewing a member, use the member's normalized role only.
-  // Otherwise, use normalized currentRole.
+  // Resolve authenticated portal roles synchronously from the profile. This prevents
+  // one initial render of the default Admin console before the role-sync effect runs.
   const effectiveRole = useMemo(() => {
-    return normalizeRole(previewMember ? previewMember.role : currentRole);
-  }, [previewMember, currentRole]);
+    if (previewMember) return normalizeRole(previewMember.role);
+    if (isSupabaseAuth && profile) return normalizeRole(profile.role);
+    return normalizeRole(currentRole);
+  }, [previewMember, currentRole, isSupabaseAuth, profile?.role]);
 
   // Sync Supabase authenticated role when logged in
   useEffect(() => {
