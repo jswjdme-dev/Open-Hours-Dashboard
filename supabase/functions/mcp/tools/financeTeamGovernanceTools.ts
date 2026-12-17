@@ -4,6 +4,9 @@ import type {
   Payment,
   Project,
   TeamMemberProfile,
+  SubTeam,
+  SubTeamMember,
+  TeamRequest,
   TimeEntry,
 } from '../_shared/types.ts';
 import { computeMRRFromPayments } from '../_shared/logic.ts';
@@ -686,12 +689,19 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
     allowedRoles: INTERNAL_ROLES,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     handler: async (_args, { actor, store }) => {
-      const [projects, clients, followUps, teamRequests] = await Promise.all([
+      const [projects, clients, followUps, teamRequests, teamMembers] = await Promise.all([
         store.listCollection('projects') as Promise<Project[]>,
         store.listCollection('clients') as Promise<Client[]>,
         store.listCollection('tasks'),
-        store.listCollection('teamRequests'),
+        store.listCollection('teamRequests') as Promise<TeamRequest[]>,
+        store.listCollection('teamMembers') as Promise<TeamMemberProfile[]>,
       ]);
+      const ownMember = teamMembers.find(
+        (member) => member.authUserId === actor.userId || member.id === actor.userId
+      );
+      const ownMemberIsActive = Boolean(
+        ownMember && ownMember.status === 'Active' && !ownMember.deactivatedAt
+      );
       const clientMap = new Map(clients.map((c) => [c.id, c.businessName]));
       const nameLower = actor.displayName.toLowerCase();
       const deliveryTasks = projects.flatMap((p) =>
@@ -716,9 +726,11 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
         followUpTasks: followUps.filter(
           (t: any) => t.status === 'Pending' && (!t.assignedTo || t.assignedTo.toLowerCase() === nameLower)
         ),
-        teamRequests: teamRequests.filter(
-          (tr: any) => tr.status !== 'Done' && tr.memberId === actor.userId
-        ),
+        teamRequests: ownMemberIsActive
+          ? teamRequests.filter(
+              (request) => request.toMemberId === ownMember!.id && request.status !== 'Accepted'
+            )
+          : [],
       };
     },
   },
@@ -813,53 +825,176 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
   {
     name: 'list_sub_teams',
     title: 'List Sub-Teams / Pods',
-    description: 'Lists sub-teams along with member and client assignment counts.',
+    description: 'Lists sub-teams and assignments within the caller’s team-member scope.',
     moduleId: 'team-sub-teams',
     actionType: 'read',
     allowedRoles: ADMIN_AM_ROLES,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: async (_args, { store }) => {
-      const [subTeams, members, clients] = await Promise.all([
-        store.listCollection('subTeams'),
-        store.listCollection('subTeamMembers'),
+    handler: async (_args, { actor, store }) => {
+      const [subTeams, memberships, clients, teamMembers] = await Promise.all([
+        store.listCollection('subTeams') as Promise<SubTeam[]>,
+        store.listCollection('subTeamMembers') as Promise<SubTeamMember[]>,
         store.listCollection('subTeamClients'),
+        store.listCollection('teamMembers') as Promise<TeamMemberProfile[]>,
       ]);
-      return subTeams
-        .filter((st: any) => !st.archivedAt)
-        .map((st: any) => ({
-          ...st,
-          members: members.filter((m: any) => m.subTeamId === st.id),
-          clients: clients.filter((c: any) => c.subTeamId === st.id),
-        }));
+      const activeTeams = subTeams.filter((team) => !team.archivedAt);
+      let visibleTeams = activeTeams;
+
+      if (actor.role !== 'Admin') {
+        const ownMember = teamMembers.find(
+          (member) => member.authUserId === actor.userId || member.id === actor.userId
+        );
+        if (!ownMember || ownMember.status !== 'Active' || ownMember.deactivatedAt) {
+          return [];
+        }
+        const memberTeamIds = new Set(
+          memberships.filter((item) => item.memberId === ownMember.id).map((item) => item.subTeamId)
+        );
+        visibleTeams = activeTeams.filter(
+          (team) => team.managerMemberId === ownMember.id || memberTeamIds.has(team.id)
+        );
+      }
+
+      return visibleTeams.map((team) => ({
+        ...team,
+        members: memberships.filter((item) => item.subTeamId === team.id),
+        clients: clients.filter((item: any) => item.subTeamId === team.id && !item.unassignedAt),
+      }));
     },
   },
   {
     name: 'create_sub_team',
     title: 'Create Sub-Team / Pod',
-    description: 'Creates a delivery pod / sub-team.',
+    description: 'Creates a valid delivery pod with an active manager and optional active member assignments.',
     moduleId: 'team-sub-teams',
     actionType: 'write',
     allowedRoles: ADMIN_AM_ROLES,
     inputSchema: {
       type: 'object',
       properties: {
-        name: { type: 'string', minLength: 1 },
-        description: { type: 'string' },
+        name: { type: 'string', minLength: 1, maxLength: 120 },
+        managerMemberId: { type: 'string', minLength: 1 },
+        description: { type: 'string', maxLength: 1000 },
+        color: { type: 'string' },
+        maxClients: { type: 'integer', minimum: 1, maximum: 1000 },
+        notes: { type: 'string', maxLength: 4000 },
+        checkInDay: { type: 'integer', minimum: 0, maximum: 6 },
+        checkInTemplate: { type: 'string', maxLength: 4000 },
+        memberIds: { type: 'array', items: { type: 'string', minLength: 1 }, maxItems: 100 },
       },
-      required: ['name'],
+      required: ['name', 'managerMemberId'],
       additionalProperties: false,
     },
     handler: async (args, { store }) => {
-      const st = {
-        id: makeId('pod'),
-        name: args.name,
-        description: args.description || '',
-        createdAt: todayIsoDate(),
+      const [teamMembers, existingTeams] = await Promise.all([
+        store.listCollection('teamMembers') as Promise<TeamMemberProfile[]>,
+        store.listCollection('subTeams') as Promise<SubTeam[]>,
+      ]);
+      const name = String(args.name).trim();
+      if (!name) throw new Error('A sub-team name is required.');
+      if (existingTeams.some((team) => !team.archivedAt && team.name.trim().toLowerCase() === name.toLowerCase())) {
+        throw new Error(`An active sub-team named "${name}" already exists.`);
+      }
+
+      const manager = teamMembers.find(
+        (member) => member.id === args.managerMemberId && member.status === 'Active' && !member.deactivatedAt
+      );
+      if (!manager) throw new Error('The selected sub-team manager must be an active Team Member.');
+
+      const memberIds = [...new Set([manager.id, ...((args.memberIds || []) as string[])])];
+      const assignments = memberIds.map((memberId) => {
+        const member = teamMembers.find(
+          (candidate) => candidate.id === memberId && candidate.status === 'Active' && !candidate.deactivatedAt
+        );
+        if (!member) throw new Error(`Cannot assign inactive or unknown team member "${memberId}".`);
+        return {
+          id: makeId('podmember'),
+          subTeamId: '',
+          memberId,
+          roleLabel: memberId === manager.id ? 'Pod Lead / Manager' : 'Member',
+          joinedAt: new Date().toISOString(),
+          isDemo: false,
+        };
+      });
+
+      const now = new Date().toISOString();
+      const subTeamId = makeId('pod');
+      const subTeam: SubTeam = {
+        id: subTeamId,
+        name,
+        color: String(args.color || '#2563EB'),
+        managerMemberId: manager.id,
+        maxClients: args.maxClients,
+        notes: String(args.notes || args.description || ''),
+        checkInDay: args.checkInDay ?? 1,
+        checkInTemplate: String(args.checkInTemplate || 'Weekly progress update: summarize completed delivery tasks, blockers, and next priorities.'),
+        archivedAt: null,
+        isDemo: false,
+        createdAt: now,
       };
-      await store.upsertRecord('subTeams', st);
-      return st;
+      const memberAssignments = assignments.map((item) => ({ ...item, subTeamId }));
+
+      await store.upsertRecord('subTeams', subTeam);
+      await store.upsertMany('subTeamMembers', memberAssignments);
+      return { ...subTeam, members: memberAssignments, clients: [] };
     },
   },
+  {
+    name: 'list_team_requests',
+    title: 'List Team Requests',
+    description: 'Lists internal Team Requests within the caller’s assigned pod scope or requests involving the caller.',
+    moduleId: 'team-sub-teams',
+    actionType: 'read',
+    allowedRoles: ADMIN_AM_ROLES,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['Open', 'Submitted', 'Accepted', 'Needs changes'] },
+        subTeamId: { type: 'string' },
+      },
+      additionalProperties: false,
+    },
+    handler: async (args, { actor, store }) => {
+      const [requests, subTeams, memberships, teamMembers] = await Promise.all([
+        store.listCollection('teamRequests') as Promise<TeamRequest[]>,
+        store.listCollection('subTeams') as Promise<SubTeam[]>,
+        store.listCollection('subTeamMembers') as Promise<SubTeamMember[]>,
+        store.listCollection('teamMembers') as Promise<TeamMemberProfile[]>,
+      ]);
+      let visibleRequests = requests;
+
+      if (actor.role !== 'Admin') {
+        const ownMember = teamMembers.find(
+          (member) => member.authUserId === actor.userId || member.id === actor.userId
+        );
+        if (!ownMember || ownMember.status !== 'Active' || ownMember.deactivatedAt) return [];
+
+        const activeTeams = subTeams.filter((team) => !team.archivedAt);
+        const managedTeamIds = new Set(
+          activeTeams.filter((team) => team.managerMemberId === ownMember.id).map((team) => team.id)
+        );
+        const assignedTeamIds = new Set(
+          memberships.filter((item) => item.memberId === ownMember.id).map((item) => item.subTeamId)
+        );
+        visibleRequests = requests.filter((request) => {
+          const activeTeam = activeTeams.some((team) => team.id === request.subTeamId);
+          if (!activeTeam) return false;
+          return managedTeamIds.has(request.subTeamId) ||
+            assignedTeamIds.has(request.subTeamId) &&
+              (request.toMemberId === ownMember.id || request.fromMemberId === ownMember.id) ||
+            request.toMemberId === ownMember.id ||
+            request.fromMemberId === ownMember.id;
+        });
+      }
+
+      return visibleRequests.filter((request) => {
+        if (args.status && request.status !== args.status) return false;
+        if (args.subTeamId && request.subTeamId !== args.subTeamId) return false;
+        return true;
+      });
+    },
+  },
+
   {
     name: 'get_team_performance_scores',
     title: 'Get Team Performance Scores',
