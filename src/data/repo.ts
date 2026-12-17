@@ -11975,10 +11975,26 @@ export async function removeMemberFromSubTeam(
   // Collection snapshot sync is upsert-only; explicitly remove the canonical
   // remote rows before dropping local memberships so they do not reappear on reload.
   if (isSupabaseConfigured && supabase) {
-    const recordIds = [...new Set(matchingAssignments.map(
-      (membership) =>
-        (membership as SubTeamMember & { id?: string }).id || `${subTeamId}:${memberId}`
-    ))];
+    const { data: remoteMemberships, error: readError } = await supabase
+      .from('mcp_workspace_records')
+      .select('record_id,data')
+      .eq('collection', 'subTeamMembers');
+    if (readError) {
+      throw new Error(`Failed to locate the sub-team member assignment in Supabase: ${readError.message}`);
+    }
+
+    const recordIds = new Set<string>(
+      matchingAssignments.map(
+        (membership) =>
+          (membership as SubTeamMember & { id?: string }).id || `${subTeamId}:${memberId}`
+      )
+    );
+    for (const remote of remoteMemberships || []) {
+      if (remote.data?.subTeamId === subTeamId && remote.data?.memberId === memberId) {
+        recordIds.add(String(remote.record_id));
+      }
+    }
+
     for (const recordId of recordIds) {
       const { error } = await supabase
         .from('mcp_workspace_records')
