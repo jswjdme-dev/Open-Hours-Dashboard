@@ -212,15 +212,20 @@ export function getRolePermissionDefaults(role: Role | string): MemberPermission
     'leads',
     'pipeline',
     'tasks',
+    'channel-settings',
+    'follow-up-settings',
     'outreach',
     'suppression',
     'partnerships',
+    'intelligence-performance',
     'intelligence-niche',
     'intelligence-bottleneck',
     'intelligence-score',
     'intelligence-learning',
+    'intelligence-experiments',
     'clients',
     'delivery',
+    'client-reports',
     'client-requests',
     'client-files',
     'meetings',
@@ -229,13 +234,17 @@ export function getRolePermissionDefaults(role: Role | string): MemberPermission
     'invoices',
     'mrr',
     'partner-fees',
+    'team-my-work',
     'team-members',
     'team-sub-teams',
     'team-time-tracker',
     'team-performance',
     'team-settings',
+    'studio-projects',
+    'studio-templates',
     'settings-audit',
     'settings-backup',
+    'settings-consistency',
     'settings',
   ];
 
@@ -256,9 +265,9 @@ export function getRolePermissionDefaults(role: Role | string): MemberPermission
 
   if (role === 'Account Manager') {
     allNavKeys.forEach((k) => {
-      if (['payments', 'mrr', 'partner-fees', 'settings-backup', 'team-settings'].includes(k)) {
+      if (['payments', 'mrr', 'partner-fees', 'settings-backup', 'settings-consistency', 'team-settings'].includes(k)) {
         access[k] = 'none';
-      } else if (['invoices', 'settings-audit', 'team-performance'].includes(k)) {
+      } else if (['invoices', 'settings-audit', 'team-performance', 'intelligence-performance', 'client-reports'].includes(k)) {
         access[k] = 'view';
       } else {
         access[k] = 'edit';
@@ -283,10 +292,13 @@ export function getRolePermissionDefaults(role: Role | string): MemberPermission
           'tickets',
           'tasks',
           'team-time-tracker',
+          'team-my-work',
+          'studio-projects',
+          'studio-templates',
         ].includes(k)
       ) {
         access[k] = 'edit';
-      } else if (['overview', 'clients', 'meetings', 'team-members', 'settings'].includes(k)) {
+      } else if (['overview', 'clients', 'client-reports', 'meetings', 'team-members', 'settings'].includes(k)) {
         access[k] = 'view';
       } else {
         access[k] = 'none';
@@ -312,10 +324,11 @@ export function getRolePermissionDefaults(role: Role | string): MemberPermission
           'outreach',
           'intelligence-niche',
           'team-time-tracker',
+          'team-my-work',
         ].includes(k)
       ) {
         access[k] = 'edit';
-      } else if (['overview', 'leads', 'clients', 'team-members', 'settings'].includes(k)) {
+      } else if (['overview', 'leads', 'clients', 'client-reports', 'team-members', 'settings'].includes(k)) {
         access[k] = 'view';
       } else {
         access[k] = 'none';
