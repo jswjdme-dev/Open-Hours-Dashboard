@@ -960,6 +960,8 @@ export interface InAppNotification {
   title: string;
   message: string;
   read: boolean;
+  /** Auth user IDs that have read this notification; avoids a shared global read flag. */
+  readByUserIds?: string[];
   createdAt: string;
   taskId?: string;
   clientId?: string;
