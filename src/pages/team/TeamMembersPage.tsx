@@ -214,6 +214,19 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
     await loadData();
   };
 
+  const handleReactivate = async (member: TeamMemberProfile) => {
+    if (!window.confirm(`Reactivate ${member.name}? Their linked Supabase login will be enabled again.`)) return;
+    try {
+      await updateTeamMember(member.id, {
+        status: 'Active',
+        deactivatedAt: undefined,
+      });
+      await loadData();
+    } catch (error: any) {
+      window.alert(error?.message || 'Failed to reactivate team member.');
+    }
+  };
+
   const handleCreateLogin = async (member: TeamMemberProfile) => {
     if (member.authUserId) return;
     try {
@@ -450,7 +463,17 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
                                   <span>View as</span>
                                 </button>
                               )}
-                              {m.status !== 'Deactivated' && (
+                              {m.status === 'Deactivated' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleReactivate(m)}
+                                  title="Reactivate member"
+                                  className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 hover:bg-emerald-100 text-[11px] font-bold transition-colors cursor-pointer inline-flex items-center gap-1"
+                                >
+                                  <CheckCircle2 size={12} />
+                                  <span>Reactivate</span>
+                                </button>
+                              ) : (
                                 <button
                                   type="button"
                                   onClick={() => handleDeactivate(m.id)}
