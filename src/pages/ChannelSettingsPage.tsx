@@ -1,6 +1,3 @@
-                {stageError && (
-                  <p role="alert" className="text-xs text-[#D92D50] mt-1">{stageError}</p>
-                )}
 import React, { useState, useEffect } from 'react';
 import {
   DndContext,
@@ -820,6 +817,9 @@ export const ChannelSettingsPage: React.FC<{
                   onChange={(e) => setStageName(e.target.value)}
                   className="w-full text-xs bg-[#F9FAFB] border border-black/10 rounded-xl px-3 py-2.5 focus:outline-hidden focus:border-black"
                 />
+                {stageError && (
+                  <p role="alert" className="text-xs text-[#D92D50] mt-1">{stageError}</p>
+                )}
               </div>
 
               <div>
