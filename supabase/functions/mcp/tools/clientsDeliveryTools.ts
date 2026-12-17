@@ -337,12 +337,22 @@ export const clientsDeliveryTools: McpToolDefinition[] = [
       const apps = await store.listCollection('applications');
       const app = apps.find((a: any) => a.id === args.applicationId);
       if (!app) throw new Error(`Application "${args.applicationId}" not found.`);
+      if (app.convertedClientId || app.status === 'Approved') {
+        throw new Error('This application has already been approved and converted; duplicate Client creation is blocked.');
+      }
+      if (app.status === 'Rejected') {
+        throw new Error('A rejected application cannot be approved. Change its status to Reviewed first.');
+      }
+      if (app.status && !['New', 'Reviewed'].includes(app.status)) {
+        throw new Error(`Application status "${app.status}" cannot be approved.`);
+      }
+
       const clientId = makeId('client');
       const today = todayIsoDate();
       const client: Client = {
         id: clientId,
         businessName: app.businessName || 'New Business',
-        specialty: app.specialty || 'Other',
+        specialty: app.specialty || app.niche || 'Other',
         country: app.country || 'Ireland',
         city: app.city || '',
         ownerName: app.contactName || 'Owner',
@@ -358,7 +368,63 @@ export const clientsDeliveryTools: McpToolDefinition[] = [
         email: app.email,
         phone: app.phone,
       };
+      const project: Project = {
+        id: makeId('proj'),
+        clientId,
+        currentStageKey: 'Kickoff',
+        ballInCourt: 'Client',
+        targetLaunchDate: today,
+        stages: [
+          {
+            key: 'Kickoff',
+            name: 'Kickoff',
+            status: 'In progress',
+            order: 1,
+            visibleToClient: true,
+            plannedStart: today,
+            plannedEnd: today,
+            ownerId: actor.displayName,
+            checklist: [],
+          },
+        ],
+      };
+      const portal = {
+        id: makeId('portal'),
+        clientId,
+        portalEnabled: true,
+        visibleSections: {
+          projectProgress: true,
+          requests: true,
+          files: true,
+          meetings: true,
+          tickets: true,
+          monthlyReport: true,
+        },
+        createdAt: today,
+        updatedAt: today,
+      };
+      const onboardingRequests = CLINIC_ONBOARDING_REQUESTS_TEMPLATE.map((tpl, idx) => ({
+        id: `${clientId}_req_${idx + 1}`,
+        clientId,
+        clientName: client.businessName,
+        type: tpl.type,
+        title: tpl.title,
+        description: tpl.description,
+        exampleHelpText: tpl.exampleHelpText,
+        status: 'Pending',
+        assignedToClient: tpl.assignedToClient,
+        createdAt: today,
+        visibleToClient: true,
+        comments: [],
+      }));
+
+      // Persist the whole onboarding workspace before marking the application
+      // converted. This mirrors create_client_with_portal and prevents an
+      // Approved application from being left without its project/portal/tasks.
       await store.upsertRecord('clients', client);
+      await store.upsertRecord('projects', project);
+      await store.upsertRecord('portals', portal);
+      await store.upsertMany('requests', onboardingRequests);
       await store.upsertRecord('applications', {
         ...app,
         status: 'Approved',
@@ -366,7 +432,13 @@ export const clientsDeliveryTools: McpToolDefinition[] = [
         reviewedAt: new Date().toISOString(),
         reviewedBy: actor.displayName,
       });
-      return { applicationId: app.id, client };
+      return {
+        applicationId: app.id,
+        client,
+        project,
+        portal,
+        onboardingRequestsCreated: onboardingRequests.length,
+      };
     },
   },
   {
