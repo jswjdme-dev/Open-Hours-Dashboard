@@ -176,7 +176,7 @@ export const teamAccountTools: McpToolDefinition[] = [
         display_name: member.name,
         email,
         is_active: true,
-        target_entity_id: member.id,
+        target_entity_id: null,
         client_id: null,
         partner_id: null,
         permissions: member.permissions || {},
