@@ -83,8 +83,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       setNotificationScope(scope);
 
       const [list, count] = await Promise.all([
-        getNotifications(scope.memberId, scope.readerUserId, scope.isAdmin),
-        getUnreadNotificationCount(scope.memberId, scope.readerUserId, scope.isAdmin),
+        getNotifications(scope.memberId, scope.readerUserId, scope.isAdmin, currentRole),
+        getUnreadNotificationCount(scope.memberId, scope.readerUserId, scope.isAdmin, currentRole),
       ]);
       setNotifications(list);
       setUnreadCount(count);
@@ -289,7 +289,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                             await markAllNotificationsRead(
                               notificationScope.memberId,
                               notificationScope.readerUserId,
-                              notificationScope.isAdmin
+                              notificationScope.isAdmin,
+                              currentRole
                             );
                             await loadNotifications();
                           } catch (error) {
@@ -319,7 +320,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                                   notif.id,
                                   notificationScope.memberId,
                                   notificationScope.readerUserId,
-                                  notificationScope.isAdmin
+                                  notificationScope.isAdmin,
+                                  currentRole
                                 );
                                 await loadNotifications();
                               } catch (error) {
