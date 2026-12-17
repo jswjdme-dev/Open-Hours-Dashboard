@@ -304,11 +304,26 @@ export async function computeLiveConsistencyChecks(store: McpBackendStore) {
   const leadIds = new Set(leads.map((l) => l.id));
   const clientIds = new Set(clients.map((c) => c.id));
 
-  const orphanTasks = tasks.filter((t) => t.leadId && !leadIds.has(t.leadId));
+  // Follow-up tasks can be attached either to a CRM lead or directly to a
+  // client (for example, tenure / upgrade reminders). Accept either valid
+  // parent reference so client-facing tasks are not misreported as orphans.
+  const orphanTasks = tasks.filter((task) => {
+    const linkedIds = [task.leadId, (task as any).clientId].filter(
+      (id): id is string => typeof id === 'string' && id.length > 0
+    );
+    if (linkedIds.length === 0) return false;
+    return !linkedIds.some((id) => leadIds.has(id) || clientIds.has(id));
+  });
   const orphanProjects = projects.filter((p) => !clientIds.has(p.clientId));
   const orphanRequests = requests.filter((r) => !clientIds.has(r.clientId));
   const orphanInvoices = invoices.filter((inv) => !clientIds.has(inv.clientId));
-  const wonLeadsWithoutClient = leads.filter((l) => l.stage === 'Won' && !l.clientId);
+
+  // Demo Won leads intentionally model a closed pipeline outcome without a
+  // production Client conversion record. Only live, non-archived Won leads
+  // must have a linked Client.
+  const wonLeadsWithoutClient = leads.filter(
+    (lead) => !lead.archivedAt && !lead.isDemo && lead.stage === 'Won' && !lead.clientId
+  );
 
   const clientHealthAudit = clients
     .filter((c) => !c.archivedAt)
@@ -332,7 +347,7 @@ export async function computeLiveConsistencyChecks(store: McpBackendStore) {
       check: 'Orphaned Follow-up Tasks',
       passed: orphanTasks.length === 0,
       count: orphanTasks.length,
-      details: orphanTasks.length === 0 ? 'All tasks reference valid leads.' : `${orphanTasks.length} orphaned task(s) detected.`,
+      details: orphanTasks.length === 0 ? 'All linked tasks reference valid leads or clients.' : `${orphanTasks.length} orphaned task(s) detected.`,
     },
     {
       check: 'Orphaned Projects',
@@ -356,7 +371,7 @@ export async function computeLiveConsistencyChecks(store: McpBackendStore) {
       check: 'Won Leads Linked to Clients',
       passed: wonLeadsWithoutClient.length === 0,
       count: wonLeadsWithoutClient.length,
-      details: wonLeadsWithoutClient.length === 0 ? 'All Won leads have a linked client record.' : `${wonLeadsWithoutClient.length} Won lead(s) lack clientId.`,
+      details: wonLeadsWithoutClient.length === 0 ? 'All live, non-demo Won leads have a linked client record.' : `${wonLeadsWithoutClient.length} live Won lead(s) lack clientId.`,
       sampleHealthAuditCount: clientHealthAudit.length,
     },
   ];
