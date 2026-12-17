@@ -12218,7 +12218,28 @@ export async function respondToTeamRequest(
   notificationsStore.unshift({
     id: `notif_${Date.now()}_response`,
     recipientId: req.fromMemberId,
-    title: `Team Request Submitted: ${req.titleexport async function reviewTeamRequest(
+    title: `Team Request Submitted: ${req.title}`,
+    message: `${responder.name || actor} submitted a response with ${responseFiles.length} file(s).`,
+    read: false,
+    createdAt: new Date().toLocaleString(),
+    clientId: req.clientId,
+    isDemo: false,
+  });
+
+  leadActivitiesStore.unshift({
+    id: `act_${Date.now()}_team_request_response`,
+    leadId: 'team',
+    type: 'note',
+    text: `Response submitted for team request "${req.title}" by "${responder.name || actor}". Status: Submitted.`,
+    createdAt: new Date().toLocaleString(),
+    createdBy: actor,
+  });
+
+  saveStateToStorage();
+  return { ...req };
+}
+
+export async function reviewTeamRequest(
   id: string,
   status: 'Accepted' | 'Needs changes',
   managerComment?: string,
@@ -12272,7 +12293,6 @@ export async function respondToTeamRequest(
   saveStateToStorage();
   return { ...req };
 }
-
 function getIsoWeekString(date = new Date()): string {
   const target = new Date(date.valueOf());
   const dayNr = (date.getDay() + 6) % 7;
