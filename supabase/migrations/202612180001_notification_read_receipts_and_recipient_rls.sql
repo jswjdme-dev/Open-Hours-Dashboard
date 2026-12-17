@@ -51,7 +51,8 @@ create policy mcp_workspace_records_notification_recipient_scope
       )
       and (
         coalesce(data ->> 'targetRole', '') = ''
-        or lower(data ->> 'targetRole') = lower((select current_app_role())::text)
+        or replace(replace(lower(data ->> 'targetRole'), ' ', '_'), '-', '_') =
+          lower((select current_app_role())::text)
         or (select is_admin())
       )
     )
