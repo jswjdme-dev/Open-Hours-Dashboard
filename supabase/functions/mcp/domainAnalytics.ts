@@ -308,6 +308,9 @@ export async function computeLiveConsistencyChecks(store: McpBackendStore) {
   // client (for example, tenure / upgrade reminders). Accept either valid
   // parent reference so client-facing tasks are not misreported as orphans.
   const orphanTasks = tasks.filter((task) => {
+    // Seeded demo reminders may refer to demo-only client IDs that are not
+    // persisted in the live Clients collection. They are not production orphans.
+    if (task.isDemo) return false;
     const linkedIds = [task.leadId, (task as any).clientId].filter(
       (id): id is string => typeof id === 'string' && id.length > 0
     );
@@ -347,7 +350,7 @@ export async function computeLiveConsistencyChecks(store: McpBackendStore) {
       check: 'Orphaned Follow-up Tasks',
       passed: orphanTasks.length === 0,
       count: orphanTasks.length,
-      details: orphanTasks.length === 0 ? 'All linked tasks reference valid leads or clients.' : `${orphanTasks.length} orphaned task(s) detected.`,
+      details: orphanTasks.length === 0 ? 'All non-demo linked tasks reference valid leads or clients.' : `${orphanTasks.length} orphaned non-demo task(s) detected.`,
     },
     {
       check: 'Orphaned Projects',
