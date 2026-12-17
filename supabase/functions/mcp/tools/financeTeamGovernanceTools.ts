@@ -544,7 +544,7 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
     handler: async (args, { actor, store }) => {
       const members = (await store.listCollection('teamMembers')) as TeamMemberProfile[];
       return members
-        .filter((m) => args.includeDeactivated || !m.deactivatedAt)
+        .filter((m) => args.includeDeactivated || (m.status !== 'Deactivated' && !m.deactivatedAt))
         .map((m) => redactTeamMemberForActor(m, actor));
     },
   },
@@ -869,7 +869,7 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
         ...member,
         ...(payload.role ? { role: payload.role } : {}),
         ...(payload.status ? { status: payload.status } : {}),
-        ...(payload.status === 'Deactivated' ? { deactivatedAt: new Date().toISOString() } : {}),
+        ...(payload.status === 'Deactivated' ? { deactivatedAt: new Date().toISOString() } : payload.status === 'Active' ? { deactivatedAt: null } : {}),
         ...(payload.permissions ? { permissions: { ...(member.permissions || {}), ...payload.permissions } } : {}),
       };
       await store.upsertRecord('teamMembers', updated);
