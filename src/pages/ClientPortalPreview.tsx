@@ -544,7 +544,7 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
         selectedRequest.id,
         responseText.trim() || 'Uploaded attachments for request.',
         attachmentsPayload,
-        'client (preview)'
+        isPreview ? 'client (preview)' : 'client'
       );
 
       setSubmitSuccess(true);
@@ -576,7 +576,7 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
         type: ticketType,
         title: ticketTitle.trim(),
         description: ticketDescription.trim(),
-        actor: 'client (preview)',
+        actor: isPreview ? 'client (preview)' : 'client',
       });
       showToast('Support ticket raised.');
       setRaiseTicketModalOpen(false);
