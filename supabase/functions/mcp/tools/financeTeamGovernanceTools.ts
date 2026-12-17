@@ -980,10 +980,8 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
           const activeTeam = activeTeams.some((team) => team.id === request.subTeamId);
           if (!activeTeam) return false;
           return managedTeamIds.has(request.subTeamId) ||
-            assignedTeamIds.has(request.subTeamId) &&
-              (request.toMemberId === ownMember.id || request.fromMemberId === ownMember.id) ||
-            request.toMemberId === ownMember.id ||
-            request.fromMemberId === ownMember.id;
+            (assignedTeamIds.has(request.subTeamId) &&
+              (request.toMemberId === ownMember.id || request.fromMemberId === ownMember.id));
         });
       }
 
