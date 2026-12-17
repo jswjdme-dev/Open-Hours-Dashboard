@@ -10102,7 +10102,8 @@ export async function getMyAssignedTasks(memberId: string): Promise<ProjectStage
 
 async function getNotificationReadReceiptIds(
   readerUserId: string | null | undefined,
-  notificationIds: string[]
+  notificationIds: string[],
+  useRemoteReceipts = true
 ): Promise<Set<string>> {
   const readIds = new Set<string>();
   if (!readerUserId) return readIds;
@@ -10113,7 +10114,7 @@ async function getNotificationReadReceiptIds(
     }
   });
 
-  if (!isSupabaseConfigured || !supabase || notificationIds.length === 0) {
+  if (!useRemoteReceipts || !isSupabaseConfigured || !supabase || notificationIds.length === 0) {
     return readIds;
   }
 
@@ -10148,7 +10149,8 @@ export async function getNotifications(
   memberId?: string | null,
   readerUserId?: string | null,
   isAdmin = false,
-  viewerRole?: string | null
+  viewerRole?: string | null,
+  useRemoteReceipts = true
 ): Promise<InAppNotification[]> {
   await delay(60);
   const visible = notificationsStore.filter((notification) =>
@@ -10156,7 +10158,8 @@ export async function getNotifications(
   );
   const readIds = await getNotificationReadReceiptIds(
     readerUserId,
-    visible.map((notification) => notification.id)
+    visible.map((notification) => notification.id),
+    useRemoteReceipts
   );
 
   return visible.map((notification) => ({
@@ -10170,7 +10173,8 @@ export async function markNotificationRead(
   memberId?: string | null,
   readerUserId?: string | null,
   isAdmin = false,
-  viewerRole?: string | null
+  viewerRole?: string | null,
+  useRemoteReceipts = true
 ): Promise<void> {
   await delay(50);
   if (!readerUserId) {
@@ -10184,7 +10188,7 @@ export async function markNotificationRead(
 
   if (notification.read) return;
 
-  if (isSupabaseConfigured && supabase) {
+  if (useRemoteReceipts && isSupabaseConfigured && supabase) {
     const { error } = await supabase
       .from('notification_read_receipts')
       .upsert(
@@ -10209,7 +10213,8 @@ export async function markAllNotificationsRead(
   memberId?: string | null,
   readerUserId?: string | null,
   isAdmin = false,
-  viewerRole?: string | null
+  viewerRole?: string | null,
+  useRemoteReceipts = true
 ): Promise<void> {
   await delay(60);
   if (!readerUserId) {
@@ -10221,7 +10226,7 @@ export async function markAllNotificationsRead(
   );
   if (visibleUnread.length === 0) return;
 
-  if (isSupabaseConfigured && supabase) {
+  if (useRemoteReceipts && isSupabaseConfigured && supabase) {
     const now = new Date().toISOString();
     const rows = visibleUnread.map((notification) => ({
       notification_id: notification.id,
@@ -10247,14 +10252,14 @@ export async function getUnreadNotificationCount(
   memberId?: string | null,
   readerUserId?: string | null,
   isAdmin = false,
-  viewerRole?: string | null
+  viewerRole?: string | null,
+  useRemoteReceipts = true
 ): Promise<number> {
   await delay(50);
-  const notifications = await getNotifications(memberId, readerUserId, isAdmin, viewerRole);
+  const notifications = await getNotifications(memberId, readerUserId, isAdmin, viewerRole, useRemoteReceipts);
   return notifications.filter((notification) => !notification.read).length;
 }
 
-// ------------------------------------------
 // MONTHLY REPORT SCHEDULE & REPORTS API
 // ------------------------------------------
 
