@@ -225,7 +225,7 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
       if (!approved) return;
 
       setProvisioningMemberId(member.id);
-      const created = await confirmTeamMemberLogin(member.id, prepared.confirmationToken);
+      const created = await confirmTeamMemberLogin(member.id, prepared.confirmationToken, String(summary.email || member.email), String(summary.role || member.role));
       setCreatedCredModal({
         loginId: created.email,
         plaintext: created.temporaryPassword,
