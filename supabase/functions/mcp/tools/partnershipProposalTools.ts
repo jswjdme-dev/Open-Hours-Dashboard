@@ -1,5 +1,6 @@
 import type {
   Client,
+  Project,
   Partner,
   PartnerStage,
   Payment,
@@ -7,6 +8,7 @@ import type {
   TimeEntry,
 } from '../_shared/types.ts';
 import { computePartnerEarnings } from '../_shared/partners.ts';
+import { CLINIC_ONBOARDING_REQUESTS_TEMPLATE } from '../_shared/logic.ts';
 import type { McpToolDefinition } from '../types.ts';
 import {
   ADMIN_AM_ROLES,
@@ -324,13 +326,78 @@ export const partnershipProposalTools: McpToolDefinition[] = [
       required: ['clientId'],
       additionalProperties: false,
     },
-    handler: async (args, { store }) => {
+    handler: async (args, { actor, store }) => {
       const clients = (await store.listCollection('clients')) as Client[];
       const client = clients.find((c) => c.id === args.clientId);
       if (!client) throw new Error(`Client "${args.clientId}" not found.`);
+      if (client.status !== 'Pending approval') {
+        throw new Error(`Only partner referrals with Pending approval status can be approved (current status: "${client.status}").`);
+      }
+
+      const today = todayIsoDate();
       const updated: Client = { ...client, status: 'Onboarding' };
+      const project: Project = {
+        id: makeId('proj'),
+        clientId: updated.id,
+        currentStageKey: 'Kickoff',
+        ballInCourt: 'Client',
+        targetLaunchDate: today,
+        stages: [
+          {
+            key: 'Kickoff',
+            name: 'Kickoff',
+            status: 'In progress',
+            order: 1,
+            visibleToClient: true,
+            plannedStart: today,
+            plannedEnd: today,
+            ownerId: actor.displayName,
+            checklist: [],
+          },
+        ],
+      };
+      const portal = {
+        id: makeId('portal'),
+        clientId: updated.id,
+        portalEnabled: true,
+        visibleSections: {
+          projectProgress: true,
+          requests: true,
+          files: true,
+          meetings: true,
+          tickets: true,
+          monthlyReport: true,
+        },
+        createdAt: today,
+        updatedAt: today,
+      };
+      const onboardingRequests = CLINIC_ONBOARDING_REQUESTS_TEMPLATE.map((tpl, idx) => ({
+        id: `${updated.id}_req_${idx + 1}`,
+        clientId: updated.id,
+        clientName: updated.businessName,
+        type: tpl.type,
+        title: tpl.title,
+        description: tpl.description,
+        exampleHelpText: tpl.exampleHelpText,
+        status: 'Pending',
+        assignedToClient: tpl.assignedToClient,
+        createdAt: today,
+        visibleToClient: true,
+        comments: [],
+      }));
+
+      // Approval creates the complete onboarding workspace, not just a status
+      // change, so referred clients can immediately use the Client Portal.
       await store.upsertRecord('clients', updated);
-      return updated;
+      await store.upsertRecord('projects', project);
+      await store.upsertRecord('portals', portal);
+      await store.upsertMany('requests', onboardingRequests);
+      return {
+        client: updated,
+        project,
+        portal,
+        onboardingRequestsCreated: onboardingRequests.length,
+      };
     },
   },
   {
