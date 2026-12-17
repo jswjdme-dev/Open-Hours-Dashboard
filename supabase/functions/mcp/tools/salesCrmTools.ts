@@ -164,7 +164,7 @@ async function applyLeadStageTransition(
   const fromStage = existing.stage;
   const channelType = channel ? getChannelType(channel) : undefined;
 
-  const updatedChannels = (existing.channels || []).map((contact) => {
+  const updatedChannels: any[] = (existing.channels || []).map((contact) => {
     const matchesChannel =
       contact.channelId === channelId ||
       (!contact.channelId && channelType && contact.type === channelType);
