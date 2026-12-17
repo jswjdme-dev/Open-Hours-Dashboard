@@ -9011,6 +9011,72 @@ export function isDemoDataActive(): boolean {
 // PART C: TEAM MANAGEMENT API
 // ==========================================
 
+async function callTeamMemberProvisioningTool(
+  name: 'prepare_create_team_member_login' | 'confirm_create_team_member_login',
+  args: Record<string, string>
+): Promise<any> {
+  if (!supabase || !isSupabaseConfigured) {
+    throw new Error('Supabase is not configured.');
+  }
+
+  const requestId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : String(Date.now());
+
+  const { data, error } = await supabase.functions.invoke('mcp', {
+    body: {
+      jsonrpc: '2.0',
+      id: requestId,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    },
+  });
+
+  if (error) {
+    throw new Error(error.message || 'Could not contact the Dashboard account service.');
+  }
+  if (data?.error) {
+    throw new Error(data.error.message || 'The Dashboard account service returned an error.');
+  }
+
+  const toolResult = data?.result;
+  if (toolResult?.isError) {
+    const message = toolResult.content?.find((item: any) => item.type === 'text')?.text;
+    throw new Error(message || 'The account operation failed.');
+  }
+  if (!toolResult?.structuredContent || typeof toolResult.structuredContent !== 'object') {
+    throw new Error('The account service returned an incomplete response.');
+  }
+  return toolResult.structuredContent;
+}
+
+export async function prepareTeamMemberLogin(memberId: string): Promise<{
+  confirmationToken: string;
+  confirmationId: string;
+  previewSummary: Record<string, any>;
+}> {
+  const result = await callTeamMemberProvisioningTool('prepare_create_team_member_login', { memberId });
+  if (!result.confirmationToken) throw new Error('The account confirmation could not be prepared.');
+  return result;
+}
+
+export async function confirmTeamMemberLogin(memberId: string, confirmationToken: string): Promise<{
+  userId: string;
+  email: string;
+  name: string;
+  role: string;
+  temporaryPassword: string;
+}> {
+  const result = await callTeamMemberProvisioningTool('confirm_create_team_member_login', {
+    memberId,
+    confirmationToken,
+  });
+  if (!result.success || !result.userId || !result.temporaryPassword) {
+    throw new Error('The Supabase Auth account was not created successfully.');
+  }
+  return result;
+}
+
 export async function getTeamMembers(): Promise<TeamMemberProfile[]> {
   await delay(80);
   if (isSupabaseConfigured && supabase) {
