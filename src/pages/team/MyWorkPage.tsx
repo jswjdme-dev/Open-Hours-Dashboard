@@ -805,7 +805,6 @@ export const MyWorkPage: React.FC<MyWorkPageProps> = ({
                   value={responseText}
                   onChange={(e) => setResponseText(e.target.value)}
                   rows={4}
-                  required
                   placeholder="Detail what was delivered, milestones reached, or answers to the questions..."
                   className="w-full p-3 rounded-[10px] border border-[#D0D5DD] bg-white text-xs text-[#101828] focus:outline-none"
                 />
