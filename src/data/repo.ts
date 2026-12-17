@@ -3190,7 +3190,7 @@ function handleDomainEventOperation(event: DomainEvent): void {
           read: false,
           createdAt: new Date().toLocaleString(),
           clientId: client?.id || clientId,
-          isDemo: true,
+          isDemo: Boolean(client?.isDemo ?? payload?.isDemo ?? false),
         });
       }
     });
@@ -3212,7 +3212,7 @@ function handleDomainEventOperation(event: DomainEvent): void {
         status: 'Pending',
         createdAt: todayStr,
         assignedTo: owner,
-        isDemo: true,
+        isDemo: Boolean(client?.isDemo ?? payload?.isDemo ?? false),
       });
     }
 
@@ -10137,12 +10137,20 @@ function isNotificationVisibleToMember(
   viewerRole?: string | null
 ): boolean {
   const normalizeRoleKey = (role: string) => role.toLowerCase().replace(/[_-]/g, ' ').trim();
+  const roleKey = normalizeRoleKey(viewerRole || '');
   const roleVisible = isAdmin || !notification.targetRole ||
-    Boolean(viewerRole && normalizeRoleKey(notification.targetRole) === normalizeRoleKey(viewerRole));
-  return roleVisible && (
-    isAdmin || notification.recipientId === 'all' ||
-    Boolean(memberId && notification.recipientId === memberId)
+    Boolean(viewerRole && normalizeRoleKey(notification.targetRole) === roleKey);
+
+  // Portal identities never inherit the internal "all" audience.
+  const portalRole = roleKey === 'client' || roleKey === 'partner';
+  const recipientVisible = isAdmin || (
+    portalRole
+      ? Boolean(memberId && notification.recipientId === memberId)
+      : notification.recipientId === 'all' ||
+        Boolean(memberId && notification.recipientId === memberId)
   );
+
+  return roleVisible && recipientVisible;
 }
 
 export async function getNotifications(
