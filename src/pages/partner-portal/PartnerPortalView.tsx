@@ -50,6 +50,7 @@ import {
 } from '../../types/index.ts';
 import {
   getPartnerPortalViewModel,
+  hydrateWorkspaceFromSupabase,
   submitPartnerClient,
   updatePartnerBranding,
   getPartnerPitchesAndProposals,
@@ -85,6 +86,7 @@ export const PartnerPortalView: React.FC<PartnerPortalViewProps> = ({
   const { isSupabaseAuth, signOut } = useAuth();
   const [data, setData] = useState<PartnerPortalViewModel | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<TabKey>('home');
   const [previewClientId, setPreviewClientId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -221,15 +223,37 @@ export const PartnerPortalView: React.FC<PartnerPortalViewProps> = ({
 
   const loadData = async () => {
     setLoading(true);
-    const vm = await getPartnerPortalViewModel(partnerId);
-    if (vm) {
+    setLoadError(null);
+    try {
+      let vm = await getPartnerPortalViewModel(partnerId);
+
+      // Auth profile resolution can finish before the remote workspace snapshot is
+      // hydrated. Retry once after hydration so a new Partner login can find its
+      // own scoped record instead of remaining on an empty local store.
+      if (!vm && !isPreview && isSupabaseAuth) {
+        const hydration = await hydrateWorkspaceFromSupabase();
+        if (hydration.connected) {
+          vm = await getPartnerPortalViewModel(partnerId);
+        }
+      }
+
+      if (!vm) {
+        setData(null);
+        setLoadError('We could not find this partner portal right now. Please contact your Open Hours administrator.');
+        return;
+      }
+
       setData(vm);
       setBrandingLogoUrl(vm.branding.logoUrl || '');
       setBrandingName(vm.branding.brandName || vm.partner.organisation);
       setBrandingColor(vm.branding.primaryColor || '#1F5FA8');
+      await loadPartnerPitches();
+    } catch (err: any) {
+      setData(null);
+      setLoadError(err?.message || 'Unable to load your Partner Portal right now. Please try again.');
+    } finally {
+      setLoading(false);
     }
-    await loadPartnerPitches();
-    setLoading(false);
   };
 
   useEffect(() => {
@@ -308,11 +332,28 @@ export const PartnerPortalView: React.FC<PartnerPortalViewProps> = ({
     }
   };
 
-  if (loading || !data) {
+  if (loading) {
     return (
       <div className="min-h-screen bg-[#F6F5F5] flex flex-col items-center justify-center p-6 text-center">
         <div className="w-10 h-10 border-3 border-[var(--accent)] border-t-transparent rounded-full animate-spin mb-4" />
         <p className="text-xs font-semibold text-[#6B6B6B]">Loading Partner Portal...</p>
+      </div>
+    );
+  }
+
+  if (loadError || !data) {
+    return (
+      <div className="min-h-screen bg-[#F6F5F5] flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-md rounded-2xl border border-[#E5E7EB] bg-white p-8 shadow-sm">
+          <AlertTriangle className="mx-auto mb-3 h-8 w-8 text-[#D92D50]" />
+          <h1 className="mb-2 text-lg font-semibold text-[#111827]">Unable to load your Partner Portal</h1>
+          <p className="mb-5 text-sm leading-6 text-[#667085]">
+            {loadError || 'We could not load your partner information right now.'}
+          </p>
+          <button type="button" onClick={() => void loadData()} className="console-btn-primary">
+            Try again
+          </button>
+        </div>
       </div>
     );
   }
