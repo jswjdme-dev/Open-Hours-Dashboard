@@ -780,11 +780,11 @@ export const PartnerPortalView: React.FC<PartnerPortalViewProps> = ({
                       €{data.stats.earningsThisMonthEUR.toLocaleString()}
                     </span>
                     <span className="text-[10px] font-bold text-[#A8A5A5] uppercase">
-                      Estimated
+                      Cash basis
                     </span>
                   </div>
                   <span className="text-[10px] text-[#A8A5A5] block mt-0.5">
-                    Until confirmed via cash basis
+                    Based on confirmed client payments received this month
                   </span>
                 </div>
 
