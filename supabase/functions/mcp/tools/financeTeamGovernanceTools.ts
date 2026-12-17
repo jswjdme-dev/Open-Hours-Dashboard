@@ -704,28 +704,40 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
       );
       const clientMap = new Map(clients.map((c) => [c.id, c.businessName]));
       const nameLower = actor.displayName.toLowerCase();
-      const deliveryTasks = projects.flatMap((p) =>
-        p.stages.flatMap((s) =>
-          (s.checklist || [])
-            .filter(
-              (item) =>
-                !item.done &&
-                (item.assigneeId === actor.userId ||
-                  (item.assigneeName && item.assigneeName.toLowerCase() === nameLower))
+      const memberNameLower = ownMember?.name?.toLowerCase();
+      const deliveryTasks = ownMemberIsActive
+        ? projects.flatMap((p) =>
+            p.stages.flatMap((stage) =>
+              (stage.checklist || [])
+                .filter(
+                  (item) =>
+                    !item.done &&
+                    (item.assigneeId === ownMember!.id ||
+                      item.assigneeId === actor.userId ||
+                      (item.assigneeName &&
+                        (item.assigneeName.toLowerCase() === nameLower ||
+                          item.assigneeName.toLowerCase() === memberNameLower)))
+                )
+                .map((item) => ({
+                  ...item,
+                  clientId: p.clientId,
+                  clientName: clientMap.get(p.clientId) || (p as any).clientName || p.clientId,
+                  stageKey: stage.key,
+                }))
             )
-            .map((item) => ({
-              ...item,
-              clientId: p.clientId,
-              clientName: clientMap.get(p.clientId) || (p as any).clientName || p.clientId,
-              stageKey: s.key,
-            }))
-        )
-      );
+          )
+        : [];
       return {
         deliveryTasks,
-        followUpTasks: followUps.filter(
-          (t: any) => t.status === 'Pending' && (!t.assignedTo || t.assignedTo.toLowerCase() === nameLower)
-        ),
+        followUpTasks: ownMemberIsActive
+          ? followUps.filter((task: any) => {
+              const assignedTo = typeof task.assignedTo === 'string' ? task.assignedTo.toLowerCase() : '';
+              return task.status === 'Pending' && Boolean(assignedTo) &&
+                (assignedTo === ownMember!.id.toLowerCase() ||
+                  assignedTo === nameLower ||
+                  assignedTo === memberNameLower);
+            })
+          : [],
         teamRequests: ownMemberIsActive
           ? teamRequests.filter(
               (request) => request.toMemberId === ownMember!.id && request.status !== 'Accepted'
