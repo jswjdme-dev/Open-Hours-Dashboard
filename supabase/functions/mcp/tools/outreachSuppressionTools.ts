@@ -565,7 +565,9 @@ export const outreachSuppressionTools: McpToolDefinition[] = [
     },
     handler: async (args, { actor, store }) => {
       const entry: SuppressionEntry = {
-        id: makeId('sup'),
+        // Live suppression_list schema uses a UUID primary key (unlike
+        // workspace collections, which use prefixed text IDs).
+        id: crypto.randomUUID(),
         contactValue: String(args.contactValue).trim().toLowerCase(),
         type: args.type,
         reason: args.reason,
