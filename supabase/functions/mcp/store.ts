@@ -6,6 +6,7 @@ import type {
   McpActor,
   McpBackendStore,
 } from './types.ts';
+import type { TeamMemberProfile } from './_shared/types.ts';
 import { deriveWebsiteCampaignStatus } from './_shared/websiteCampaign.ts';
 
 /**
@@ -699,6 +700,207 @@ export function hydrateRowFromDb(collection: string, row: any): any {
   return row;
 }
 
+const TEAM_ROLE_LABELS: Record<string, string> = {
+  admin: 'Admin',
+  founder: 'Admin',
+  account_manager: 'Account Manager',
+  'account manager': 'Account Manager',
+  developer: 'Developer',
+  ads_manager: 'Ads Manager',
+  'ads manager': 'Ads Manager',
+};
+
+const TEAM_ROLE_VALUES: Record<string, string> = {
+  Admin: 'admin',
+  'Account Manager': 'account_manager',
+  Developer: 'developer',
+  'Ads Manager': 'ads_manager',
+};
+
+function normalizeTeamRole(raw: unknown): string {
+  const key = String(raw || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  return TEAM_ROLE_LABELS[key] || TEAM_ROLE_LABELS[key.replace(/_/g, ' ')] || String(raw || 'Account Manager');
+}
+
+function normalizeTeamStatus(raw: unknown, profileIsActive?: boolean): 'Active' | 'Invited' | 'Deactivated' {
+  const status = String(raw || '').trim().toLowerCase();
+  if (status === 'deactivated') return 'Deactivated';
+  if (status === 'invited') return 'Invited';
+  if (profileIsActive === false) return 'Deactivated';
+  return 'Active';
+}
+
+function dbTeamStatus(raw: unknown): 'active' | 'invited' | 'deactivated' {
+  const status = String(raw || '').trim().toLowerCase();
+  if (status === 'deactivated') return 'deactivated';
+  if (status === 'invited') return 'invited';
+  return 'active';
+}
+
+function initialsForTeamMember(name: string): string {
+  return name.split(/\s+/).filter(Boolean).map((part) => part[0]).join('').toUpperCase().slice(0, 2) || 'TM';
+}
+
+/**
+ * Canonical team directory reader. Authentication roles and active flags come
+ * from profiles; operational directory fields come from team_members.
+ * Optional cost fields are hydrated from the existing restricted workspace
+ * metadata so they remain subject to the existing private-record RLS policy.
+ */
+export async function listCanonicalTeamMembers(userClient: SupabaseClient): Promise<TeamMemberProfile[]> {
+  const [memberResult, workspaceResult, privateResult] = await Promise.all([
+    userClient
+      .from('team_members')
+      .select('id,user_id,name,email,job_title,status,weekly_capacity_hours,start_date,avatar_initials,permissions,invited_at,deactivated_at,is_demo,created_at'),
+    userClient
+      .from('mcp_workspace_records')
+      .select('record_id,data')
+      .eq('collection', 'teamMembers'),
+    userClient
+      .from('mcp_workspace_private_records')
+      .select('record_id,sensitivity,data')
+      .eq('collection', 'teamMembers'),
+  ]);
+
+  if (memberResult.error) throw new Error('Failed to load team members: ' + memberResult.error.message);
+  if (workspaceResult.error) throw new Error('Failed to load team member metadata: ' + workspaceResult.error.message);
+  if (privateResult.error) throw new Error('Failed to load restricted team member metadata: ' + privateResult.error.message);
+
+  const memberRows = memberResult.data || [];
+  const userIds = memberRows.map((row: any) => row.user_id).filter((id: any): id is string => Boolean(id));
+  let profileRows: any[] = [];
+  if (userIds.length > 0) {
+    const profileResult = await userClient
+      .from('profiles')
+      .select('id,display_name,role,is_active,permissions')
+      .in('id', userIds);
+    if (profileResult.error) throw new Error('Failed to load team member access profiles: ' + profileResult.error.message);
+    profileRows = profileResult.data || [];
+  }
+
+  const profileById = new Map(profileRows.map((profile: any) => [profile.id, profile]));
+  const privateRows = privateResult.data || [];
+  const legacyById = new Map<string, any>();
+  for (const row of workspaceResult.data || []) {
+    legacyById.set(
+      row.record_id,
+      hydrateWorkspaceStorageRow(
+        { collection: 'teamMembers', record_id: row.record_id, data: row.data },
+        privateRows.filter((entry: any) => entry.record_id === row.record_id)
+      )
+    );
+  }
+
+  return memberRows.map((row: any) => {
+    const profile = row.user_id ? profileById.get(row.user_id) : undefined;
+    const legacy = legacyById.get(row.id) || {};
+    const role = normalizeTeamRole(profile?.role || row.job_title || legacy.role);
+    const status = normalizeTeamStatus(row.status, profile?.is_active);
+    const permissions =
+      profile?.permissions && Object.keys(profile.permissions).length > 0
+        ? profile.permissions
+        : row.permissions || legacy.permissions || {};
+
+    return {
+      ...legacy,
+      id: String(row.id),
+      name: row.name || profile?.display_name || legacy.name || 'Team member',
+      email: row.email || legacy.email || '',
+      role,
+      status,
+      costRatePerHour: Number.isFinite(Number(legacy.costRatePerHour)) ? Number(legacy.costRatePerHour) : 0,
+      costCurrency: legacy.costCurrency === 'BDT' ? 'BDT' : 'EUR',
+      weeklyCapacityHours: Number(row.weekly_capacity_hours ?? legacy.weeklyCapacityHours ?? 40),
+      startDate: row.start_date || legacy.startDate || String(row.created_at || new Date().toISOString()).slice(0, 10),
+      avatarInitials: row.avatar_initials || legacy.avatarInitials || initialsForTeamMember(row.name || 'Team member'),
+      permissions,
+      invitedAt: row.invited_at || legacy.invitedAt,
+      deactivatedAt: row.deactivated_at || legacy.deactivatedAt || null,
+      hideFromClients: Boolean(legacy.hideFromClients),
+      createdAt: row.created_at || legacy.createdAt || new Date().toISOString(),
+      isDemo: Boolean(row.is_demo),
+    } as TeamMemberProfile;
+  });
+}
+
+/**
+ * Writes a team directory record and its linked auth profile (when present).
+ * Auth-user creation/invitation is deliberately separate from this operation.
+ */
+export async function upsertCanonicalTeamMember(
+  userClient: SupabaseClient,
+  record: TeamMemberProfile
+): Promise<TeamMemberProfile> {
+  if (!record?.id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(record.id)) {
+    throw new Error('A valid Supabase team member UUID is required.');
+  }
+
+  const currentResult = await userClient
+    .from('team_members')
+    .select('user_id,invited_at,permissions,job_title')
+    .eq('id', record.id)
+    .maybeSingle();
+  if (currentResult.error) throw new Error('Failed to read team member before update: ' + currentResult.error.message);
+
+  const now = new Date().toISOString();
+  const status = dbTeamStatus(record.status);
+  const role = normalizeTeamRole(record.role || currentResult.data?.job_title);
+  const roleValue = TEAM_ROLE_VALUES[role] || 'account_manager';
+  const initials = record.avatarInitials || initialsForTeamMember(record.name || 'Team member');
+
+  const memberPayload = {
+    id: record.id,
+    user_id: currentResult.data?.user_id || null,
+    name: record.name || '',
+    email: record.email || '',
+    job_title: role,
+    status,
+    weekly_capacity_hours: Number(record.weeklyCapacityHours ?? 40),
+    start_date: record.startDate || null,
+    avatar_initials: initials,
+    permissions: record.permissions || currentResult.data?.permissions || {},
+    invited_at: record.invitedAt || currentResult.data?.invited_at || (status === 'invited' ? now : null),
+    deactivated_at: status === 'deactivated' ? (record.deactivatedAt || now) : null,
+    is_demo: Boolean(record.isDemo),
+  };
+
+  const savedResult = await userClient
+    .from('team_members')
+    .upsert(memberPayload, { onConflict: 'id' })
+    .select('user_id')
+    .single();
+  if (savedResult.error) throw new Error('Failed to save team directory record: ' + savedResult.error.message);
+
+  if (savedResult.data?.user_id) {
+    const profilePatch: Record<string, any> = {
+      role: roleValue,
+      is_active: status === 'active',
+      permissions: record.permissions || {},
+    };
+    const profileResult = await userClient
+      .from('profiles')
+      .update(profilePatch)
+      .eq('id', savedResult.data.user_id);
+    if (profileResult.error) throw new Error('Team record saved, but auth profile update failed: ' + profileResult.error.message);
+  }
+
+  // Preserve optional governance metadata, including restricted hourly cost rates.
+  const metadata = { ...record, role, status: status === 'active' ? 'Active' : status === 'invited' ? 'Invited' : 'Deactivated' };
+  const { workspaceRow, privateRows: restrictedRows } = toWorkspaceStorageRows('teamMembers', metadata);
+  const workspaceSave = await userClient
+    .from('mcp_workspace_records')
+    .upsert(workspaceRow, { onConflict: 'collection,record_id' });
+  if (workspaceSave.error) throw new Error('Team record saved, but metadata sync failed: ' + workspaceSave.error.message);
+  if (restrictedRows.length > 0) {
+    const privateSave = await userClient
+      .from('mcp_workspace_private_records')
+      .upsert(restrictedRows, { onConflict: 'collection,record_id,sensitivity' });
+    if (privateSave.error) throw new Error('Team record saved, but restricted metadata sync failed: ' + privateSave.error.message);
+  }
+
+  return { ...record, role, status: metadata.status as any };
+}
+
 export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpActor): McpBackendStore {
   return {
     mode: 'supabase',
@@ -706,6 +908,9 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
     async listCollection(collection: string): Promise<any[]> {
       const meta = WORKSPACE_COLLECTION_MAP[collection];
       if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
+      if (collection === 'teamMembers') {
+        return listCanonicalTeamMembers(userClient);
+      }
       if (collection === 'suppression') {
         const { data, error } = await userClient.from('suppression_list').select('*');
         if (error) throw new Error(`Failed to load ${collection}: ${error.message}`);
@@ -735,6 +940,9 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
     async upsertRecord(collection: string, record: any): Promise<any> {
       const meta = WORKSPACE_COLLECTION_MAP[collection];
       if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
+      if (collection === 'teamMembers') {
+        return upsertCanonicalTeamMember(userClient, record as TeamMemberProfile);
+      }
       // suppression_list uses auth.users UUID for added_by; keep the display
       // name in the tool result, but persist the authenticated actor UUID.
       const storageRecord = collection === 'suppression'
@@ -758,6 +966,13 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
       const meta = WORKSPACE_COLLECTION_MAP[collection];
       if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
       if (records.length === 0) return [];
+      if (collection === 'teamMembers') {
+        const saved: TeamMemberProfile[] = [];
+        for (const record of records) {
+          saved.push(await upsertCanonicalTeamMember(userClient, record as TeamMemberProfile));
+        }
+        return saved;
+      }
       const rows = records.map((r) =>
         toWorkspaceStorageRows(
           collection,

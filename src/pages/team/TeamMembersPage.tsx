@@ -9,7 +9,6 @@ import {
   Euro,
   CheckCircle2,
   AlertTriangle,
-  Lock,
   UserX,
   Sliders,
   Mail,
@@ -18,7 +17,6 @@ import {
   X,
   ArrowRight,
   ShieldAlert,
-  KeyRound,
 } from 'lucide-react';
 import {
   TeamMemberProfile,
@@ -34,14 +32,9 @@ import {
   deactivateTeamMember,
   getTimeEntries,
   getTasks,
-  createUserCredential,
 } from '../../data/repo.ts';
 import { getRolePermissionDefaults } from '../../lib/team.ts';
 import { NAVIGATION_CONFIG } from '../../config/navigation.ts';
-import { hashPassword } from '../../lib/authCrypto.ts';
-import { LoginSection } from '../../components/auth/LoginSection.tsx';
-import { GeneratedCredentialModal } from '../../components/auth/GeneratedCredentialModal.tsx';
-import { ManageCredentialModal } from '../../components/auth/ManageCredentialModal.tsx';
 
 interface TeamMembersPageProps {
   currentRole: Role;
@@ -78,16 +71,7 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
   const [formPermissions, setFormPermissions] = useState<MemberPermissions>(
     getRolePermissionDefaults('Account Manager')
   );
-  const [formLoginId, setFormLoginId] = useState('');
-  const [formPassword, setFormPassword] = useState('');
   const [formHideFromClients, setFormHideFromClients] = useState(false);
-  const [createdCredModal, setCreatedCredModal] = useState<{
-    loginId: string;
-    plaintext: string;
-    name: string;
-    role: string;
-  } | null>(null);
-  const [manageCredMember, setManageCredMember] = useState<TeamMemberProfile | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -145,8 +129,6 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
     setFormCapacityHours(35);
     setFormStartDate(new Date().toISOString().split('T')[0]);
     setFormPermissions(getRolePermissionDefaults('Account Manager'));
-    setFormLoginId('');
-    setFormPassword('');
     setFormHideFromClients(false);
     setFormError(null);
     setEditingMember(null);
@@ -163,8 +145,6 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
     setFormCapacityHours(member.weeklyCapacityHours);
     setFormStartDate(member.startDate);
     setFormPermissions(member.permissions);
-    setFormLoginId(member.email);
-    setFormPassword('');
     setFormHideFromClients(Boolean(member.hideFromClients));
     setFormError(null);
     setAddMemberModalOpen(true);
@@ -194,7 +174,7 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
           hideFromClients: formHideFromClients,
         });
       } else {
-        const newMember = await createTeamMember({
+        await createTeamMember({
           name: formName.trim(),
           email: formEmail.trim(),
           role: formRole,
@@ -206,32 +186,6 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
           hideFromClients: formHideFromClients,
         });
 
-        // If credentials specified, hash with Web Crypto PBKDF2 and save
-        if (formPassword.trim()) {
-          const activeLoginId = formLoginId.trim() || formEmail.trim();
-          const { hashHex, saltHex, iterations } = await hashPassword(formPassword.trim());
-          await createUserCredential({
-            loginId: activeLoginId,
-            passwordHashHex: hashHex,
-            saltHex,
-            iterations,
-            role: formRole,
-            targetEntityId: newMember.id,
-            targetEntityName: newMember.name,
-            mustChangeOnFirstLogin: true,
-          });
-
-          // Show generated credential modal once
-          setCreatedCredModal({
-            loginId: activeLoginId,
-            plaintext: formPassword.trim(),
-            name: newMember.name,
-            role: formRole,
-          });
-          setAddMemberModalOpen(false);
-          await loadData();
-          return;
-        }
       }
 
       setAddMemberModalOpen(false);
@@ -266,17 +220,11 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
 
   return (
     <div className="w-full space-y-6">
-      {/* Mock Auth Notice Banner */}
-      <div className="p-4 bg-amber-50 rounded-2xl border border-amber-200/70 text-xs text-amber-900 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5">
-          <Lock size={15} className="shrink-0 text-amber-700" />
-          <span>
-            <strong>Notice:</strong> Mock auth: do not give access to real people until Supabase is
-            live.
-          </span>
-        </div>
-        <span className="text-[11px] font-bold text-amber-800 bg-amber-100/60 px-2.5 py-0.5 rounded-full">
-          Demo Stage
+      {/* Live team directory / separate Auth provisioning notice */}
+      <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200/70 text-xs text-blue-900 flex items-start gap-2.5">
+        <ShieldCheck size={15} className="shrink-0 text-blue-700 mt-0.5" />
+        <span>
+          <strong>Live Supabase directory:</strong> Team records, roles, permissions, and active status are stored in Supabase. Adding a directory record does not create a login account or send an invitation email; account provisioning is a separate step.
         </span>
       </div>
 
@@ -407,8 +355,8 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
                       {/* Cost Rate (Admin Only) */}
                       {isAdmin && (
                         <td className="py-3 px-3 font-semibold text-[#111111] tabular-nums">
-                          {m.costCurrency === 'EUR' ? `€${m.costRatePerHour}` : `${m.costRatePerHour} BDT`}
-                          /hr
+                          {m.costRatePerHour > 0 ? (m.costCurrency === 'EUR' ? `€${m.costRatePerHour}` : `${m.costRatePerHour} BDT`) : 'Not set'}
+                          {m.costRatePerHour > 0 ? '/hr' : ''}
                         </td>
                       )}
 
@@ -438,14 +386,6 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
                                 className="px-2.5 py-1 rounded-full bg-white border border-black/10 hover:border-black/25 text-xs font-semibold text-[#111111] transition-all cursor-pointer shadow-2xs"
                               >
                                 Permissions
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setManageCredMember(m)}
-                                className="px-2.5 py-1 rounded-full bg-white border border-black/10 hover:border-black/25 text-xs font-semibold text-[#111111] transition-all cursor-pointer shadow-2xs flex items-center gap-1"
-                              >
-                                <KeyRound size={11} />
-                                <span>Credentials</span>
                               </button>
                               {onViewAsMember && (
                                 <button
@@ -490,7 +430,7 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
                   {editingMember ? `Edit Member: ${editingMember.name}` : 'Add New Team Member'}
                 </h3>
                 <p className="text-xs text-[#6B6B6B]">
-                  Configure role presets, hourly cost rates, and granular navigation permissions.
+                  Update the live team directory record, role, capacity, and permissions.
                 </p>
               </div>
               <button
@@ -595,17 +535,10 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
                 </div>
               )}
 
-              {/* Login Credentials Section (When creating new member) */}
               {!editingMember && (
-                <LoginSection
-                  loginId={formLoginId || formEmail}
-                  onLoginIdChange={setFormLoginId}
-                  password={formPassword}
-                  onPasswordChange={setFormPassword}
-                  loginIdLabel="Team Member Login ID (Email or Username)"
-                  loginIdPlaceholder={formEmail || 'member@openhours.ie'}
-                  helpText="Member uses this login to sign into their dashboard and view assigned tasks."
-                />
+                <p className="p-3 rounded-xl bg-blue-50 border border-blue-100 text-[11px] text-blue-900">
+                  This creates a pending team directory record only. It will not send an email or create Supabase Auth credentials.
+                </p>
               )}
 
               {/* Special Permission Toggles */}
@@ -758,29 +691,6 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
         </div>
       )}
 
-      {/* One-time Credential display modal */}
-      {createdCredModal && (
-        <GeneratedCredentialModal
-          isOpen={true}
-          onClose={() => setCreatedCredModal(null)}
-          loginId={createdCredModal.loginId}
-          plaintextPassword={createdCredModal.plaintext}
-          roleLabel={`Team Member (${createdCredModal.role})`}
-          entityName={createdCredModal.name}
-        />
-      )}
-
-      {/* Manage Credentials Modal */}
-      {manageCredMember && (
-        <ManageCredentialModal
-          isOpen={true}
-          onClose={() => setManageCredMember(null)}
-          loginId={manageCredMember.email}
-          entityName={manageCredMember.name}
-          roleLabel={`Role: ${manageCredMember.role}`}
-          onCredentialUpdated={loadData}
-        />
-      )}
     </div>
   );
 };
