@@ -10132,20 +10132,26 @@ async function getNotificationReadReceiptIds(
 function isNotificationVisibleToMember(
   notification: InAppNotification,
   memberId: string | null | undefined,
-  isAdmin: boolean
+  isAdmin: boolean,
+  viewerRole?: string | null
 ): boolean {
-  return isAdmin || notification.recipientId === 'all' ||
-    Boolean(memberId && notification.recipientId === memberId);
+  const roleVisible = isAdmin || !notification.targetRole ||
+    Boolean(viewerRole && notification.targetRole === viewerRole);
+  return roleVisible && (
+    isAdmin || notification.recipientId === 'all' ||
+    Boolean(memberId && notification.recipientId === memberId)
+  );
 }
 
 export async function getNotifications(
   memberId?: string | null,
   readerUserId?: string | null,
-  isAdmin = false
+  isAdmin = false,
+  viewerRole?: string | null
 ): Promise<InAppNotification[]> {
   await delay(60);
   const visible = notificationsStore.filter((notification) =>
-    isNotificationVisibleToMember(notification, memberId, isAdmin)
+    isNotificationVisibleToMember(notification, memberId, isAdmin, viewerRole)
   );
   const readIds = await getNotificationReadReceiptIds(
     readerUserId,
@@ -10162,7 +10168,8 @@ export async function markNotificationRead(
   id: string,
   memberId?: string | null,
   readerUserId?: string | null,
-  isAdmin = false
+  isAdmin = false,
+  viewerRole?: string | null
 ): Promise<void> {
   await delay(50);
   if (!readerUserId) {
@@ -10170,7 +10177,7 @@ export async function markNotificationRead(
   }
 
   const notification = notificationsStore.find((item) => item.id === id);
-  if (!notification || !isNotificationVisibleToMember(notification, memberId, isAdmin)) {
+  if (!notification || !isNotificationVisibleToMember(notification, memberId, isAdmin, viewerRole)) {
     throw new Error('Notification not found or not visible to this user.');
   }
 
@@ -10200,7 +10207,8 @@ export async function markNotificationRead(
 export async function markAllNotificationsRead(
   memberId?: string | null,
   readerUserId?: string | null,
-  isAdmin = false
+  isAdmin = false,
+  viewerRole?: string | null
 ): Promise<void> {
   await delay(60);
   if (!readerUserId) {
@@ -10208,7 +10216,7 @@ export async function markAllNotificationsRead(
   }
 
   const visibleUnread = notificationsStore.filter((notification) =>
-    isNotificationVisibleToMember(notification, memberId, isAdmin) && !notification.read
+    isNotificationVisibleToMember(notification, memberId, isAdmin, viewerRole) && !notification.read
   );
   if (visibleUnread.length === 0) return;
 
@@ -10237,10 +10245,11 @@ export async function markAllNotificationsRead(
 export async function getUnreadNotificationCount(
   memberId?: string | null,
   readerUserId?: string | null,
-  isAdmin = false
+  isAdmin = false,
+  viewerRole?: string | null
 ): Promise<number> {
   await delay(50);
-  const notifications = await getNotifications(memberId, readerUserId, isAdmin);
+  const notifications = await getNotifications(memberId, readerUserId, isAdmin, viewerRole);
   return notifications.filter((notification) => !notification.read).length;
 }
 
