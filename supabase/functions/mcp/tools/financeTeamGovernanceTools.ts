@@ -24,6 +24,126 @@ import {
   computeTeamPerformance,
 } from '../domainAnalytics.ts';
 
+/**
+ * Keeps MCP role changes aligned with the Team Members UI role presets.
+ * A role change must never inherit the previous role's broader permissions.
+ */
+function getTeamMemberRolePermissionDefaults(role: string): Record<string, any> {
+  const allNavKeys = [
+    'overview',
+    'reports-growth',
+    'growth-trend',
+    'growth-funnel',
+    'growth-comparison',
+    'leads',
+    'pipeline',
+    'tasks',
+    'outreach',
+    'suppression',
+    'partnerships',
+    'intelligence-niche',
+    'intelligence-bottleneck',
+    'intelligence-score',
+    'intelligence-learning',
+    'clients',
+    'delivery',
+    'client-requests',
+    'client-files',
+    'meetings',
+    'tickets',
+    'payments',
+    'invoices',
+    'mrr',
+    'partner-fees',
+    'team-members',
+    'team-sub-teams',
+    'team-time-tracker',
+    'team-performance',
+    'team-settings',
+    'settings-audit',
+    'settings-backup',
+    'settings',
+  ];
+  const navigationAccess: Record<string, 'none' | 'view' | 'edit'> = {};
+
+  if (role === 'Admin') {
+    allNavKeys.forEach((key) => { navigationAccess[key] = 'edit'; });
+    return {
+      navigationAccess,
+      canSeeRevenuePayments: true,
+      canSeeCostRates: true,
+      canExportData: true,
+      canSeeClientContactDetails: true,
+    };
+  }
+
+  if (role === 'Account Manager') {
+    allNavKeys.forEach((key) => {
+      if (['payments', 'mrr', 'partner-fees', 'settings-backup', 'team-settings'].includes(key)) {
+        navigationAccess[key] = 'none';
+      } else if (['invoices', 'settings-audit', 'team-performance'].includes(key)) {
+        navigationAccess[key] = 'view';
+      } else {
+        navigationAccess[key] = 'edit';
+      }
+    });
+    return {
+      navigationAccess,
+      canSeeRevenuePayments: false,
+      canSeeCostRates: false,
+      canExportData: false,
+      canSeeClientContactDetails: true,
+    };
+  }
+
+  if (role === 'Developer') {
+    allNavKeys.forEach((key) => {
+      if (['delivery', 'client-requests', 'client-files', 'tickets', 'tasks', 'team-time-tracker'].includes(key)) {
+        navigationAccess[key] = 'edit';
+      } else if (['overview', 'clients', 'meetings', 'team-members', 'settings'].includes(key)) {
+        navigationAccess[key] = 'view';
+      } else {
+        navigationAccess[key] = 'none';
+      }
+    });
+    return {
+      navigationAccess,
+      canSeeRevenuePayments: false,
+      canSeeCostRates: false,
+      canExportData: false,
+      canSeeClientContactDetails: false,
+    };
+  }
+
+  if (role === 'Ads Manager') {
+    allNavKeys.forEach((key) => {
+      if (['reports-growth', 'growth-trend', 'growth-funnel', 'growth-comparison', 'outreach', 'intelligence-niche', 'team-time-tracker'].includes(key)) {
+        navigationAccess[key] = 'edit';
+      } else if (['overview', 'leads', 'clients', 'team-members', 'settings'].includes(key)) {
+        navigationAccess[key] = 'view';
+      } else {
+        navigationAccess[key] = 'none';
+      }
+    });
+    return {
+      navigationAccess,
+      canSeeRevenuePayments: false,
+      canSeeCostRates: false,
+      canExportData: false,
+      canSeeClientContactDetails: false,
+    };
+  }
+
+  allNavKeys.forEach((key) => { navigationAccess[key] = 'view'; });
+  return {
+    navigationAccess,
+    canSeeRevenuePayments: false,
+    canSeeCostRates: false,
+    canExportData: false,
+    canSeeClientContactDetails: false,
+  };
+}
+
 function validatePackageTiers(packages: unknown): asserts packages is Array<{
   id: string;
   name: string;
@@ -849,6 +969,8 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
           name: member.name,
           previousRole: member.role,
           nextRole: args.role || member.role,
+          rolePermissionsWillReset: Boolean(args.role && args.role !== member.role && !args.permissions),
+          customPermissionsProvided: Boolean(args.permissions),
           previousStatus: member.status,
           nextStatus: args.status || member.status,
         },
@@ -887,12 +1009,26 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
       const members = (await store.listCollection('teamMembers')) as TeamMemberProfile[];
       const member = members.find((m) => m.id === payload.memberId);
       if (!member) throw new Error(`Team member "${payload.memberId}" not found.`);
+      const nextRole = payload.role || member.role;
+      const roleChanged = Boolean(payload.role && payload.role !== member.role);
+      const basePermissions = roleChanged
+        ? getTeamMemberRolePermissionDefaults(nextRole)
+        : (member.permissions || getTeamMemberRolePermissionDefaults(nextRole));
+      const requestedPermissions = payload.permissions || {};
+      const nextPermissions = {
+        ...basePermissions,
+        ...requestedPermissions,
+        navigationAccess: {
+          ...(basePermissions.navigationAccess || {}),
+          ...(requestedPermissions.navigationAccess || {}),
+        },
+      };
       const updated = {
         ...member,
         ...(payload.role ? { role: payload.role } : {}),
         ...(payload.status ? { status: payload.status } : {}),
         ...(payload.status === 'Deactivated' ? { deactivatedAt: new Date().toISOString() } : payload.status === 'Active' ? { deactivatedAt: null } : {}),
-        ...(payload.permissions ? { permissions: { ...(member.permissions || {}), ...payload.permissions } } : {}),
+        ...(roleChanged || payload.permissions ? { permissions: nextPermissions } : {}),
       };
       await store.upsertRecord('teamMembers', updated);
       return { confirmationId: consumed.id, member: updated };
