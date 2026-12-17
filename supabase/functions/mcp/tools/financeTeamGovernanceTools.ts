@@ -76,14 +76,20 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: async (args, { store }) => {
+      const status = args.status || 'Paid';
       const payment = {
         id: makeId('pay'),
         clientId: args.clientId,
         amountEUR: args.amountEUR,
         kind: args.kind,
         method: args.method || 'Bank transfer',
-        status: args.status || 'Paid',
-        paidAt: args.paidAt || todayIsoDate(),
+        status,
+        // A Pending payment must not look as though funds were received.
+        ...(args.paidAt
+          ? { paidAt: args.paidAt }
+          : status === 'Paid'
+            ? { paidAt: todayIsoDate() }
+            : {}),
         createdAt: todayIsoDate(),
       };
       await store.upsertRecord('payments', payment);
