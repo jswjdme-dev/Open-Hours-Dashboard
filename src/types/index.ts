@@ -957,6 +957,7 @@ export interface ClientMonthlyReport {
 export interface InAppNotification {
   id: string;
   recipientId: string; // memberId or 'all'
+  targetRole?: Role;
   title: string;
   message: string;
   read: boolean;
