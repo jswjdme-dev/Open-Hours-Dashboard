@@ -917,19 +917,44 @@ export const salesCrmTools: McpToolDefinition[] = [
       ]);
       const activeChannels = channels.filter((c: any) => !c.isArchived && (!args.channelId || c.id === args.channelId));
       return activeChannels.map((ch: any) => {
-        const chStages = stages
+        const sortedStages = stages
           .filter((s: any) => s.channelId === ch.id && !s.isArchived)
           .sort((a: any, b: any) => (a.order ?? 0) - (b.order ?? 0));
+        const byName = new Map<string, any>();
+        const exactLeadCount = (stage: any) => leads.filter(
+          (lead) => !lead.archivedAt && lead.channelStageId === stage.id
+        ).length;
+        for (const stage of sortedStages) {
+          const key = String(stage.name || '').trim().toLowerCase();
+          const existing = byName.get(key);
+          const slug = String(stage.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+          const stableDefault = stage.id === `stg_${ch.id}_${slug}`;
+          const existingSlug = existing
+            ? String(existing.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
+            : '';
+          const existingStableDefault = existing
+            ? existing.id === `stg_${ch.id}_${existingSlug}`
+            : false;
+          if (
+            !existing ||
+            exactLeadCount(stage) > exactLeadCount(existing) ||
+            (exactLeadCount(stage) === exactLeadCount(existing) && stableDefault && !existingStableDefault)
+          ) {
+            byName.set(key, stage);
+          }
+        }
+        const chStages = [...byName.values()].sort(
+          (a: any, b: any) => (a.order ?? 0) - (b.order ?? 0)
+        );
         return {
           channel: ch,
           stages: chStages.map((st: any) => ({
             stage: st,
-            leads: leads.filter(
-              (l) =>
-                !l.archivedAt &&
-                (l.channelStageId === st.id ||
-                  (l.stage === st.name && (l.channelId === ch.id || !l.channelId)))
-            ),
+            leads: leads.filter((lead) => {
+              if (lead.archivedAt) return false;
+              if (lead.channelStageId) return lead.channelStageId === st.id;
+              return lead.stage === st.name && (lead.channelId === ch.id || !lead.channelId);
+            }),
           })),
         };
       });
