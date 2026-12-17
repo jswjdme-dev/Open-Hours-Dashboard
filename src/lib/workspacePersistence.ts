@@ -470,6 +470,32 @@ export async function pushSnapshotToSupabaseBackground(
       const rows = list.slice(0, 200);
       await writeCollectionToSupabase(collection, rows);
     }
+
+    // Singleton settings are stored in workspace_settings, not in
+    // mcp_workspace_records. Keep them in sync with the shared workspace
+    // persistence bridge so UI changes (for example Team Settings) survive
+    // new browser sessions and are visible to MCP consumers.
+    const shouldSyncSettings =
+      !collectionsToSync?.length ||
+      collectionsToSync.includes('teamSettings') ||
+      collectionsToSync.includes('team_settings');
+    if (shouldSyncSettings) {
+      for (const setting of WORKSPACE_SETTING_KEYS) {
+        const value = sanitized[setting.stateKey];
+        if (value === undefined || value === null) continue;
+
+        const { error } = await supabase.from('workspace_settings').upsert(
+          {
+            key: setting.dbKey,
+            updated_by: sess.session.user.id,
+            updated_at: new Date().toISOString(),
+            data: setting.dbKey === 'daily_send_limit' ? { limit: value } : value,
+          },
+          { onConflict: 'key' }
+        );
+        if (error) throw error;
+      }
+    }
   } catch {
     // Silent best-effort background write-through; primary local state remains intact
   }
