@@ -15,6 +15,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { TimeEntry, TeamMemberProfile, Client } from '../../types/index.ts';
+import { useAuth } from '../../context/AuthContext.tsx';
 import {
   getTimeEntries,
   getActiveRunningTimer,
@@ -31,9 +32,12 @@ interface TimeTrackerPageProps {
 }
 
 export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
-  currentMemberId = 'member_founder',
+  currentMemberId,
 }) => {
+  const { isSupabaseAuth, profile } = useAuth();
   const [members, setMembers] = useState<TeamMemberProfile[]>([]);
+  const [resolvedMemberId, setResolvedMemberId] = useState<string | null>(currentMemberId || null);
+  const [identityError, setIdentityError] = useState<string | null>(null);
   const [clients, setClients] = useState<Client[]>([]);
   const [tasks, setTasks] = useState<any[]>([]);
   const [timeEntries, setTimeEntries] = useState<TimeEntry[]>([]);
@@ -61,22 +65,42 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
   const [idlePromptOpen, setIdlePromptOpen] = useState(false);
 
   // Filters for timesheet
-  const [filterMemberId, setFilterMemberId] = useState(currentMemberId);
+  const [filterMemberId, setFilterMemberId] = useState('all');
   const [filterClientId, setFilterClientId] = useState('all');
 
   const loadData = async () => {
-    const [mems, cls, tsks, entries, running] = await Promise.all([
+    const [mems, cls, tsks, entries] = await Promise.all([
       getTeamMembers(),
       getClients(),
       getTasks(),
       getTimeEntries(),
-      getActiveRunningTimer(currentMemberId),
     ]);
+
+    const linkedMember = currentMemberId
+      ? mems.find((member) => member.id === currentMemberId) || null
+      : isSupabaseAuth
+        ? mems.find((member) =>
+            member.authUserId === profile?.id || member.id === profile?.id
+          ) || null
+        : mems.find((member) => member.id === 'member_founder') || null;
+    const activeMemberId = linkedMember && linkedMember.status !== 'Deactivated'
+      ? linkedMember.id
+      : null;
+    const running = activeMemberId ? await getActiveRunningTimer(activeMemberId) : null;
 
     setMembers(mems);
     setClients(cls);
     setTasks(tsks);
     setTimeEntries(entries);
+    setResolvedMemberId(activeMemberId);
+    setIdentityError(
+      activeMemberId
+        ? null
+        : isSupabaseAuth
+          ? 'This login is not linked to an active Team Member profile. An Admin must link your Supabase login in Team Members before you can track time.'
+          : 'No active Team Member profile is available for this Time Tracker session.'
+    );
+    setFilterMemberId(activeMemberId || 'all');
     setActiveTimer(running);
 
     if (running) {
@@ -84,12 +108,14 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
         (Date.now() - new Date(running.startTime).getTime()) / 1000
       );
       setElapsedSeconds(Math.max(0, elapsed));
+    } else {
+      setElapsedSeconds(0);
     }
   };
 
   useEffect(() => {
     loadData();
-  }, [currentMemberId]);
+  }, [currentMemberId, isSupabaseAuth, profile?.id]);
 
   // Timer Tick
   useEffect(() => {
@@ -113,13 +139,17 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
   }, [activeTimer]);
 
   const handleStartTimer = async () => {
+    if (!resolvedMemberId) {
+      setIdentityError('This login is not linked to an active Team Member profile. Ask an Admin to link it in Team Members before tracking time.');
+      return;
+    }
     if (!deliveryTitle.trim()) {
       alert('Please specify the task or delivery item.');
       return;
     }
 
     const created = await startTimer({
-      memberId: currentMemberId,
+      memberId: resolvedMemberId,
       clientId: selectedClientId || undefined,
       deliveryItemTitle: deliveryTitle.trim(),
       note: timerNote.trim(),
@@ -143,6 +173,10 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
 
   const handleManualSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!resolvedMemberId) {
+      setManualError('This login is not linked to an active Team Member profile. Ask an Admin to link it in Team Members.');
+      return;
+    }
     if (!manualTitle.trim() || !manualReason.trim() || manualDuration <= 0) {
       setManualError('Please provide task title, duration, and required reason for manual entry.');
       return;
@@ -151,7 +185,7 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
     try {
       setManualError(null);
       await logManualTimeEntry({
-        memberId: currentMemberId,
+        memberId: resolvedMemberId,
         clientId: manualClient || undefined,
         deliveryItemTitle: manualTitle.trim(),
         durationMinutes: manualDuration,
@@ -190,6 +224,11 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
 
   return (
     <div className="w-full space-y-6">
+      {identityError && (
+        <div role="alert" className="p-4 rounded-2xl border border-amber-200 bg-amber-50 text-xs text-amber-900">
+          {identityError}
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-black/5">
         <div>
@@ -209,7 +248,8 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
         <button
           type="button"
           onClick={() => setManualModalOpen(true)}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-black/15 hover:bg-black/5 text-[#111111] text-xs font-bold transition-all shadow-2xs cursor-pointer shrink-0"
+          disabled={!resolvedMemberId}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-white border border-black/15 hover:bg-black/5 text-[#111111] text-xs font-bold transition-all shadow-2xs cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
         >
           <Plus size={14} />
           <span>Manual Entry</span>
@@ -257,7 +297,8 @@ export const TimeTrackerPage: React.FC<TimeTrackerPageProps> = ({
               <button
                 type="button"
                 onClick={handleStartTimer}
-                className="px-8 py-4 rounded-full bg-[#111111] hover:bg-black text-white text-base font-extrabold flex items-center gap-3 transition-all shadow-md cursor-pointer"
+                disabled={!resolvedMemberId}
+                className="px-8 py-4 rounded-full bg-[#111111] hover:bg-black text-white text-base font-extrabold flex items-center gap-3 transition-all shadow-md cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Play size={18} fill="white" />
                 <span>Start Timer</span>
