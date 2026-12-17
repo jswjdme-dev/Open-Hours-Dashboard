@@ -4729,18 +4729,66 @@ export async function getPartnerPortalViewModel(partnerId: string): Promise<Part
   const partner = partnersStore.find((p) => p.id === partnerId && !p.archivedAt);
   if (!partner) return null;
 
-  // 1. Compute partner earnings using single source of truth in src/lib/partners.ts
+  // 1. Identify active clients brought by this partner and exclude demo payments
+  // from real Partner financial metrics.
+  const partnerClients = clientsStore.filter(
+    (c) => (c.sourcePartnerId === partner.id || c.source === partner.name) && !c.archivedAt
+  );
+  const partnerClientIds = new Set(partnerClients.map((client) => client.id));
+  const realPartnerPayments = paymentsStore.filter((payment) => !payment.isDemo);
+
+  // 2. Compute lifetime Partner earnings from real payment records only.
   const earningsComp = computePartnerEarnings(
     partner,
-    clientsStore.filter((c) => !c.archivedAt),
-    paymentsStore.filter((p) => !p.isDemo || true),
+    partnerClients,
+    realPartnerPayments,
     timeEntriesStore,
     teamMembersStore
   );
 
-  // 2. Identify clients brought by this partner
-  const partnerClients = clientsStore.filter(
-    (c) => (c.sourcePartnerId === partner.id || c.source === partner.name) && !c.archivedAt
+  const receivedPartnerPayments = realPartnerPayments.filter(
+    (payment) => partnerClientIds.has(payment.clientId) && payment.status === 'Paid'
+  );
+
+  const parseDateOnly = (value?: string): Date | null => {
+    if (!value) return null;
+    const match = /^(\\d{4})-(\\d{2})-(\\d{2})/.exec(value);
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (!year || month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const parsed = new Date(year, month - 1, day);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  };
+
+  const now = new Date();
+  const currentMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const nextMonthStart = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const newClientsThisMonth = partnerClients.filter((client) => {
+    const startDate = parseDateOnly(client.startDate);
+    return Boolean(startDate && startDate >= currentMonthStart && startDate < nextMonthStart);
+  }).length;
+
+  // Calculate this month's earnings as the difference between cumulative cash-basis
+  // earnings through this month and cumulative earnings before this month. This
+  // also handles fixed / one-time referral fees without counting them repeatedly.
+  const earningsForPayments = (payments: typeof receivedPartnerPayments) =>
+    computePartnerEarnings(partner, partnerClients, payments, timeEntriesStore, teamMembersStore).partnerShareEUR;
+
+  const paymentsBeforeCurrentMonth = receivedPartnerPayments.filter((payment) => {
+    const paidAt = parseDateOnly(payment.paidAt);
+    return Boolean(paidAt && paidAt < currentMonthStart);
+  });
+  const paymentsThroughCurrentMonth = receivedPartnerPayments.filter((payment) => {
+    const paidAt = parseDateOnly(payment.paidAt);
+    return Boolean(paidAt && paidAt < nextMonthStart);
+  });
+  const earningsBeforeCurrentMonthEUR = earningsForPayments(paymentsBeforeCurrentMonth);
+  const earningsThroughCurrentMonthEUR = earningsForPayments(paymentsThroughCurrentMonth);
+  const earningsThisMonthEUR = Math.max(
+    0,
+    Math.round((earningsThroughCurrentMonthEUR - earningsBeforeCurrentMonthEUR) * 100) / 100
   );
 
   // 3. Build scoped client list: partner always sees only business name, contact name, package, status, project stage, demo status
@@ -4806,15 +4854,26 @@ export async function getPartnerPortalViewModel(partnerId: string): Promise<Part
     };
   });
 
-  // 4. Growth chart: 6-month historical client acquisition & earnings
-  const months = ['May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct'];
-  const baseEarnings = earningsComp.partnerShareEUR;
-  const growthChart = months.map((month, idx) => {
-    const factor = (idx + 1) / months.length;
+  // 4. Growth chart: actual cumulative client starts and received-payment earnings
+  // for the six most recent calendar months (no synthetic minimum values).
+  const chartMonthStarts = Array.from(
+    { length: 6 },
+    (_, index) => new Date(now.getFullYear(), now.getMonth() - 5 + index, 1)
+  );
+  const growthChart = chartMonthStarts.map((monthStart) => {
+    const monthEnd = new Date(monthStart.getFullYear(), monthStart.getMonth() + 1, 1);
+    const cumulativeClients = partnerClients.filter((client) => {
+      const startDate = parseDateOnly(client.startDate);
+      return Boolean(startDate && startDate < monthEnd);
+    }).length;
+    const cumulativePayments = receivedPartnerPayments.filter((payment) => {
+      const paidAt = parseDateOnly(payment.paidAt);
+      return Boolean(paidAt && paidAt < monthEnd);
+    });
     return {
-      month,
-      clients: Math.max(1, Math.round(partnerClients.length * factor)),
-      earningsEUR: Math.round(baseEarnings * factor),
+      month: monthStart.toLocaleDateString('en-US', { month: 'short' }),
+      clients: cumulativeClients,
+      earningsEUR: Math.round(earningsForPayments(cumulativePayments) * 100) / 100,
     };
   });
 
@@ -4873,8 +4932,8 @@ export async function getPartnerPortalViewModel(partnerId: string): Promise<Part
       totalClients: partnerClients.length,
       activeClients: activeClientsCount,
       pendingClients: pendingClientsCount,
-      newClientsThisMonth: Math.max(1, Math.round(partnerClients.length * 0.4)),
-      earningsThisMonthEUR: Math.round(earningsComp.partnerShareEUR * 0.35),
+      newClientsThisMonth,
+      earningsThisMonthEUR,
       earningsToDateEUR: earningsComp.partnerShareEUR,
       earningsPaidEUR: earningsComp.earningsPaidEUR,
       earningsOwedEUR: earningsComp.balanceOwedEUR,
