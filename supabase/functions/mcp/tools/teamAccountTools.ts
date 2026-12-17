@@ -81,7 +81,7 @@ export const teamAccountTools: McpToolDefinition[] = [
       return confirmationService.prepare({
         actor,
         confirmToolName: 'confirm_create_team_member_login',
-        payload: { memberId: member.id },
+        payload: { memberId: member.id, email, role },
         previewSummary: {
           memberId: member.id,
           name: member.name,
@@ -107,8 +107,10 @@ export const teamAccountTools: McpToolDefinition[] = [
       properties: {
         confirmationToken: { type: 'string', minLength: 10 },
         memberId: { type: 'string', minLength: 1, maxLength: 128 },
+        email: { type: 'string', minLength: 5, maxLength: 254 },
+        role: { type: 'string', enum: ['Admin', 'Account Manager', 'Developer', 'Ads Manager'] },
       },
-      required: ['confirmationToken', 'memberId'],
+      required: ['confirmationToken', 'memberId', 'email', 'role'],
       additionalProperties: false,
     },
     handler: async (args, { actor, confirmationService, authAdminClient }) => {
@@ -117,7 +119,11 @@ export const teamAccountTools: McpToolDefinition[] = [
         throw new Error('Supabase Auth provisioning is unavailable: server-side service-role access is not configured.');
       }
 
-      const payload = { memberId: String(args.memberId) };
+      const payload = {
+        memberId: String(args.memberId),
+        email: String(args.email).trim().toLowerCase(),
+        role: normalizeTeamRole(args.role),
+      };
       const confirmation = await confirmationService.consume({
         actor,
         confirmToolName: 'confirm_create_team_member_login',
@@ -143,6 +149,9 @@ export const teamAccountTools: McpToolDefinition[] = [
         throw new Error('The team member email is no longer valid.');
       }
       const role = normalizeTeamRole(member.job_title || 'Account Manager');
+      if (email !== payload.email || role !== payload.role) {
+        throw new Error('The team member email or role changed after the preview. Prepare the login again to review the updated details.');
+      }
       const temporaryPassword = makeTemporaryPassword();
       const now = new Date().toISOString();
 
