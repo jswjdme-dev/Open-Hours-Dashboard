@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import { LogoMark } from '../common/LogoMark.tsx';
 import { PortalTheme } from '../../lib/branding.ts';
-import { InAppNotification } from '../../types/index.ts';
+import type { InAppNotification } from '../../types/index.ts';
 import {
   PORTAL_NAV_ITEMS,
   PORTAL_SHELL_MOTION,
