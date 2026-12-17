@@ -37,7 +37,7 @@ const VALID_LEAD_STAGES: LeadStage[] = [
 // Shared stage-transition implementation for both the global CRM stage action
 // and the channel-specific Pipeline board action.
 function getChannelType(channel: any): string {
-  const label = \`\${channel?.icon || ''} \${channel?.name || ''}\`.toLowerCase();
+  const label = `${channel?.icon || ''} ${channel?.name || ''}`.toLowerCase();
   if (label.includes('linkedin')) return 'LinkedIn';
   if (label.includes('whatsapp')) return 'WhatsApp';
   if (label.includes('instagram')) return 'Instagram';
@@ -106,7 +106,7 @@ async function applyLeadStageTransition(
   const { actor, store } = context;
   const leads = (await store.listCollection('leads')) as Lead[];
   const existing = leads.find((lead) => lead.id === args.leadId);
-  if (!existing) throw new Error(\`Lead "\${args.leadId}" not found.\`);
+  if (!existing) throw new Error(`Lead "${args.leadId}" not found.`);
 
   const channelId =
     args.channelId ||
@@ -130,10 +130,10 @@ async function applyLeadStageTransition(
   );
 
   if (args.channelStageId && !stage) {
-    throw new Error(\`Channel stage "\${args.channelStageId}" not found for channel "\${channelId}".\`);
+    throw new Error(`Channel stage "${args.channelStageId}" not found for channel "${channelId}".`);
   }
   if (args.channelId && !channel) {
-    throw new Error(\`Outreach channel "\${args.channelId}" not found or archived.\`);
+    throw new Error(`Outreach channel "${args.channelId}" not found or archived.`);
   }
 
   const toStage = args.toStage || stage?.name;
@@ -236,7 +236,7 @@ async function applyLeadStageTransition(
       id: makeId('task'),
       leadId: updated.id,
       leadBusinessName: updated.businessName,
-      taskText: \`Follow up with \${updated.businessName} (Post-pause check-in)\`,
+      taskText: `Follow up with ${updated.businessName} (Post-pause check-in)`,
       channelType: channelType as any,
       channelId,
       channelName: channel?.name || 'Email',
@@ -302,7 +302,7 @@ async function applyLeadStageTransition(
             note: step.noteTemplate ? evaluateSequenceTemplate(step.noteTemplate, updated) : undefined,
             dueDate,
             priority: step.priority || 'Normal',
-            sourceTag: \`Sequence step \${stepNumber} (\${channel.name})\`,
+            sourceTag: `Sequence step ${stepNumber} (${channel.name})`,
             status: 'Pending',
             createdAt: today,
             assignedTo: updated.assignedTo || actor.displayName,
@@ -322,7 +322,7 @@ async function applyLeadStageTransition(
     type: 'stage_changed',
     fromStage,
     toStage: updated.stage,
-    text: \`Stage moved from "\${fromStage}" to "\${updated.stage}" by \${actor.displayName}.\`,
+    text: `Stage moved from "${fromStage}" to "${updated.stage}" by ${actor.displayName}.`,
     createdAt: nowIso,
     createdBy: actor.displayName,
   });
