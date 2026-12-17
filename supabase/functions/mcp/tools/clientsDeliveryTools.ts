@@ -33,6 +33,21 @@ function assertClientScope(actor: any, clientId: string) {
   }
 }
 
+function parseFileSizeLabel(value?: string): { label: string; bytes: number } {
+  const label = String(value || '120 KB').trim();
+  const match = /^(\\d+(?:\\.\\d+)?)\\s*(B|KB|MB|GB)$/i.exec(label);
+  if (!match) {
+    throw new Error('File size must use a non-negative number with B, KB, MB, or GB (for example, 120 KB).');
+  }
+  const amount = Number(match[1]);
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new Error('File size must be a valid non-negative number.');
+  }
+  const unit = match[2].toUpperCase();
+  const multiplier = unit === 'GB' ? 1024 ** 3 : unit === 'MB' ? 1024 ** 2 : unit === 'KB' ? 1024 : 1;
+  return { label, bytes: Math.round(amount * multiplier) };
+}
+
 export const clientsDeliveryTools: McpToolDefinition[] = [
   {
     name: 'list_clients',
@@ -784,19 +799,20 @@ export const clientsDeliveryTools: McpToolDefinition[] = [
           `Blocked filename "${args.name}": contains restricted health/patient pattern "${guard.matchedPattern}".`
         );
       }
+      const parsedSize = parseFileSizeLabel(args.sizeLabel);
       const file: FileItem = {
         id: makeId('file'),
         clientId: args.clientId,
         name: args.name,
         folder: (args.folder || 'Deliverables') as any,
-        sizeBytes: 122880,
+        sizeBytes: parsedSize.bytes,
         mime: 'application/octet-stream',
         direction: actor.role === 'Client' ? 'From client' : 'From us',
         uploadedBy: actor.displayName,
         uploadedAt: todayIsoDate(),
         storageRef: `local://files/${args.clientId}/${encodeURIComponent(args.name)}`,
       };
-      (file as any).sizeLabel = args.sizeLabel || '120 KB';
+      (file as any).sizeLabel = parsedSize.label;
       (file as any).visibleToClient = actor.role === 'Client' ? true : args.visibleToClient !== false;
       await store.upsertRecord('files', file);
       return file;
