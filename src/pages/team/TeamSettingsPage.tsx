@@ -14,6 +14,7 @@ export const TeamSettingsPage: React.FC = () => {
   const [settings, setSettings] = useState<TeamSettingsConfig | null>(null);
   const [loading, setLoading] = useState(true);
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   // Form states
   const [showRanking, setShowRanking] = useState(false);
@@ -49,19 +50,25 @@ export const TeamSettingsPage: React.FC = () => {
       return;
     }
 
-    await updateTeamSettings({
-      showRankingToMembers: showRanking,
-      weights: {
-        onTimeCompletionWeight: wOnTime / 100,
-        lowRevisionWeight: wRevision / 100,
-        turnaroundWeight: wTurnaround / 100,
-        qaChecklistPassWeight: wQa / 100,
-        hoursConsistencyWeight: wConsistency / 100,
-      },
-    });
+    setSaveError(null);
+    setSavedSuccess(false);
+    try {
+      await updateTeamSettings({
+        showRankingToMembers: showRanking,
+        weights: {
+          onTimeCompletionWeight: wOnTime / 100,
+          lowRevisionWeight: wRevision / 100,
+          turnaroundWeight: wTurnaround / 100,
+          qaChecklistPassWeight: wQa / 100,
+          hoursConsistencyWeight: wConsistency / 100,
+        },
+      });
 
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3000);
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3000);
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Unable to save Team Settings.');
+    }
   };
 
   if (loading || !settings) {
@@ -88,6 +95,11 @@ export const TeamSettingsPage: React.FC = () => {
       </div>
 
       <form onSubmit={handleSave} className="space-y-6 max-w-2xl">
+        {saveError && (
+          <div role="alert" className="p-4 rounded-2xl border border-red-200 bg-red-50 text-xs text-red-800">
+            {saveError}
+          </div>
+        )}
         {savedSuccess && (
           <div className="p-4 bg-emerald-50 rounded-2xl border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2 font-bold animate-in fade-in">
             <CheckCircle2 size={16} className="text-emerald-600" />

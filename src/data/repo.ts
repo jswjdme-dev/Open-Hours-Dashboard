@@ -9407,12 +9407,18 @@ export async function updateTeamSettings(
   updates: Partial<TeamSettingsConfig>
 ): Promise<TeamSettingsConfig> {
   await delay(100);
-  teamSettingsStore = {
+  const nextSettings: TeamSettingsConfig = {
     ...teamSettingsStore,
     ...updates,
     weights: updates.weights ? { ...teamSettingsStore.weights, ...updates.weights } : teamSettingsStore.weights,
   };
 
+  // Team Settings is a singleton workspace_settings row, not a collection record.
+  // Persist it before reporting success or replacing the current in-memory value.
+  const persistence = await import('../lib/workspacePersistence.ts');
+  await persistence.saveWorkspaceSettingToSupabase('team_settings', nextSettings);
+
+  teamSettingsStore = nextSettings;
   leadActivitiesStore.unshift({
     id: `act_${Date.now()}`,
     leadId: 'team',

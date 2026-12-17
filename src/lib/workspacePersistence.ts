@@ -470,9 +470,48 @@ export async function pushSnapshotToSupabaseBackground(
       const rows = list.slice(0, 200);
       await writeCollectionToSupabase(collection, rows);
     }
+
   } catch {
     // Silent best-effort background write-through; primary local state remains intact
   }
+}
+
+/**
+ * Persists one singleton workspace setting to the shared Supabase settings table.
+ * Returns false only when Supabase is not configured (local-only development).
+ */
+export async function saveWorkspaceSettingToSupabase(
+  settingKey: string,
+  value: unknown
+): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return false;
+
+  const setting = WORKSPACE_SETTING_KEYS.find(
+    (item) => item.dbKey === settingKey || item.stateKey === settingKey
+  );
+  if (!setting) {
+    throw new Error(`Unknown workspace setting "${settingKey}".`);
+  }
+
+  const { data: sess, error: sessionError } = await supabase.auth.getSession();
+  if (sessionError) throw sessionError;
+  if (!sess?.session?.user) {
+    throw new Error('An authenticated Supabase session is required to save workspace settings.');
+  }
+
+  const { error } = await supabase.from('workspace_settings').upsert(
+    {
+      key: setting.dbKey,
+      updated_by: sess.session.user.id,
+      updated_at: new Date().toISOString(),
+      data: setting.dbKey === 'daily_send_limit' ? { limit: value } : value,
+    },
+    { onConflict: 'key' }
+  );
+  if (error) {
+    throw new Error(`Unable to save ${setting.label}: ${error.message}`);
+  }
+  return true;
 }
 
 export async function fetchMcpGovernanceOverview(): Promise<{
