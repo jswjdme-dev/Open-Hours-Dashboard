@@ -2455,16 +2455,39 @@ export const DEFAULT_STAGE_TEMPLATE: Omit<ChannelPipelineStage, 'id' | 'channelI
   { name: 'Contacted', type: 'Open', order: 1 },
   { name: 'Replied', type: 'Replied', order: 2 },
   { name: 'Audit Sent', type: 'Open', order: 3 },
-  { name: 'Proposal Sent', type: 'Open', order: 4 },
-  { name: 'Won', type: 'Won', order: 5 },
-  { name: 'Lost', type: 'Lost', order: 6, requiresReason: true },
-  { name: 'Not Now', type: 'NotNow', order: 7, requiresDate: true },
+  { name: 'Concept Shown', type: 'Open', order: 4 },
+  { name: 'Interested', type: 'Open', order: 5 },
+  { name: 'Proposal Sent', type: 'Open', order: 6 },
+  { name: 'Won', type: 'Won', order: 7 },
+  { name: 'Lost', type: 'Lost', order: 8, requiresReason: true },
+  { name: 'Not Now', type: 'NotNow', order: 9, requiresDate: true },
 ];
 
+// Keep the original IDs for existing default stages: sequences and lead references
+// may already point to these IDs. New defaults use stable name-based suffixes.
+const LEGACY_DEFAULT_STAGE_ID_SUFFIX: Record<string, string> = {
+  'New Lead': '0',
+  Contacted: '1',
+  Replied: '2',
+  'Audit Sent': '3',
+  'Proposal Sent': '4',
+  Won: '5',
+  Lost: '6',
+  'Not Now': '7',
+};
+
+function getDefaultChannelStageId(channelId: string, stageName: string): string {
+  const legacySuffix = LEGACY_DEFAULT_STAGE_ID_SUFFIX[stageName];
+  const suffix =
+    legacySuffix ??
+    stageName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  return `stg_${channelId}_${suffix}`;
+}
+
 function generateStagesForChannel(channelId: string): ChannelPipelineStage[] {
-  return DEFAULT_STAGE_TEMPLATE.map((tpl, idx) => ({
+  return DEFAULT_STAGE_TEMPLATE.map((tpl) => ({
     ...tpl,
-    id: `stg_${channelId}_${idx}`,
+    id: getDefaultChannelStageId(channelId, tpl.name),
     channelId,
     isArchived: false,
     createdAt: '2026-08-01',
@@ -2580,32 +2603,124 @@ let channelStagesStore: ChannelPipelineStage[] = persisted?.channelStages || (de
 let channelSequencesStore: ChannelSequence[] = persisted?.channelSequences || (demoRemovedFlag ? [] : [...initialChannelSequencesSeed]);
 let sequenceTimezoneSettingsStore = persisted?.sequenceTimezoneSettings || { timezone: 'Asia/Dhaka', skipWeekends: true };
 
+function ensureConceptAndInterestedStages(): boolean {
+  let changed = false;
+  const today = new Date().toISOString().split('T')[0];
+
+  for (const channel of outreachChannelsStore) {
+    if (channel.isArchived) continue;
+
+    for (const [name, suffix] of [
+      ['Concept Shown', 'concept_shown'],
+      ['Interested', 'interested'],
+    ] as const) {
+      const activeStages = channelStagesStore.filter(
+        (stage) => stage.channelId === channel.id && !stage.isArchived
+      );
+      if (activeStages.some((stage) => stage.name.trim().toLowerCase() === name.toLowerCase())) {
+        continue;
+      }
+
+      // Insert before Proposal Sent so existing stage IDs remain valid while
+      // the visual order reflects the full sales journey.
+      const proposalStage = activeStages.find(
+        (stage) => stage.name.trim().toLowerCase() === 'proposal sent'
+      );
+      const maxOrder = activeStages.reduce((max, stage) => Math.max(max, stage.order ?? -1), -1);
+      const order = proposalStage ? proposalStage.order : maxOrder + 1;
+
+      channelStagesStore.forEach((stage) => {
+        if (stage.channelId === channel.id && !stage.isArchived && stage.order >= order) {
+          stage.order += 1;
+        }
+      });
+
+      const baseId = `stg_${channel.id}_${suffix}`;
+      const id = channelStagesStore.some((stage) => stage.id === baseId)
+        ? `${baseId}_migration`
+        : baseId;
+      channelStagesStore.push({
+        id,
+        channelId: channel.id,
+        name,
+        type: 'Open',
+        order,
+        requiresReason: false,
+        requiresDate: false,
+        isArchived: false,
+        createdAt: today,
+        isDemo: Boolean(channel.isDemo),
+      });
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
 function migrateLeadsChannelsAndStages(): void {
   for (const lead of leadsStore) {
-    if (!lead.channels || lead.channels.length === 0) continue;
-    for (const ch of lead.channels) {
-      if (!ch.channelId) {
-        if (ch.type === 'Email') ch.channelId = 'chan_cold_email';
-        else if (ch.type === 'LinkedIn') ch.channelId = 'chan_linkedin';
-        else if (ch.type === 'Phone') ch.channelId = 'chan_phone';
-        else if (ch.type === 'WhatsApp') ch.channelId = 'chan_whatsapp';
-        else if (ch.type === 'Instagram') ch.channelId = 'chan_instagram';
-        else if (ch.type === 'Facebook') ch.channelId = 'chan_facebook';
-        else ch.channelId = 'chan_cold_email';
+    if (lead.channels && lead.channels.length > 0) {
+      for (const ch of lead.channels) {
+        if (!ch.channelId) {
+          if (ch.type === 'Email') ch.channelId = 'chan_cold_email';
+          else if (ch.type === 'LinkedIn') ch.channelId = 'chan_linkedin';
+          else if (ch.type === 'Phone') ch.channelId = 'chan_phone';
+          else if (ch.type === 'WhatsApp') ch.channelId = 'chan_whatsapp';
+          else if (ch.type === 'Instagram') ch.channelId = 'chan_instagram';
+          else if (ch.type === 'Facebook') ch.channelId = 'chan_facebook';
+          else ch.channelId = 'chan_cold_email';
+        }
+
+        const existingStage = ch.stageId
+          ? channelStagesStore.find(
+              (stage) =>
+                stage.id === ch.stageId &&
+                stage.channelId === ch.channelId &&
+                !stage.isArchived
+            )
+          : undefined;
+        if (!existingStage) {
+          const matched = channelStagesStore.find(
+            (stage) =>
+              stage.channelId === ch.channelId &&
+              !stage.isArchived &&
+              stage.name.toLowerCase() === lead.stage.toLowerCase()
+          );
+          ch.stageId = matched?.id;
+        }
       }
-      if (!ch.stageId) {
-        const matched = channelStagesStore.find(
-          (s) => s.channelId === ch.channelId && s.name.toLowerCase() === lead.stage.toLowerCase()
-        );
-        ch.stageId = matched?.id;
+
+      if (!lead.channelId && lead.channels[0]) {
+        lead.channelId = lead.channels[0].channelId;
+        lead.channelStageId = lead.channels[0].stageId;
       }
     }
-    if (!lead.channelId && lead.channels[0]) {
-      lead.channelId = lead.channels[0].channelId;
-      lead.channelStageId = lead.channels[0].stageId;
+
+    // Repair only missing/stale channel-stage references; valid mappings are preserved.
+    if (lead.channelId) {
+      const currentStage = lead.channelStageId
+        ? channelStagesStore.find(
+            (stage) =>
+              stage.id === lead.channelStageId &&
+              stage.channelId === lead.channelId &&
+              !stage.isArchived
+          )
+        : undefined;
+      if (!currentStage) {
+        const matched = channelStagesStore.find(
+          (stage) =>
+            stage.channelId === lead.channelId &&
+            !stage.isArchived &&
+            stage.name.toLowerCase() === lead.stage.toLowerCase()
+        );
+        if (matched) lead.channelStageId = matched.id;
+      }
     }
   }
 }
+
+const channelStagesMigrationChanged = ensureConceptAndInterestedStages();
 migrateLeadsChannelsAndStages();
 
 export const initialLeadCustomFieldsSeed: LeadCustomFieldDefinition[] = [
@@ -2708,6 +2823,12 @@ export function saveStateToStorage(): void {
   } catch (err) {
     console.warn('Failed to save state to localStorage:', err);
   }
+}
+
+// Persist the one-time stage backfill after all stores used by saveStateToStorage
+// have been initialized. This is safe to rerun because the migration checks names.
+if (channelStagesMigrationChanged) {
+  saveStateToStorage();
 }
 
 // Helper to merge arrays of items by their id
@@ -10472,10 +10593,10 @@ export async function createOutreachChannel(data: {
 
   outreachChannelsStore.push(newChannel);
 
-  // Initialize per-channel stage list from DEFAULT_STAGE_TEMPLATE
-  const defaultStages = DEFAULT_STAGE_TEMPLATE.map((tpl, idx) => ({
+  // Initialize per-channel stage list from DEFAULT_STAGE_TEMPLATE using stable IDs.
+  const defaultStages = DEFAULT_STAGE_TEMPLATE.map((tpl) => ({
     ...tpl,
-    id: `stg_${id}_${idx}`,
+    id: getDefaultChannelStageId(id, tpl.name),
     channelId: id,
     isArchived: false,
     createdAt: now,
