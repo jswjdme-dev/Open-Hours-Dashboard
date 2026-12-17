@@ -14772,14 +14772,17 @@ export async function shareDemoSiteToClient(
 
   demoSitesStore.unshift(sharedDemo);
 
-  // In-app notification to Admin and Account Manager
+  // Notify only the client whose portal received this shared demo.
   notificationsStore.unshift({
     id: `notif_${Date.now()}_demo_shared`,
-    recipientId: 'all',
-    title: 'Website demo shared to client portal',
-    message: `Website demo v${sharedDemo.version} shared to ${client?.businessName || 'Client'}. Visible in Client Portal.`,
+    recipientId: existing.clientId,
+    targetRole: 'Client',
+    title: 'New website concept available',
+    message: `Your team shared a website demo (v${sharedDemo.version}) with you.`,
     read: false,
     createdAt: now,
+    clientId: existing.clientId,
+    isDemo: Boolean(existing.isDemo ?? client?.isDemo ?? false),
   });
 
   // Audit row
