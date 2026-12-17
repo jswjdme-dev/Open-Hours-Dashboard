@@ -9060,7 +9060,12 @@ export async function prepareTeamMemberLogin(memberId: string): Promise<{
   return result;
 }
 
-export async function confirmTeamMemberLogin(memberId: string, confirmationToken: string): Promise<{
+export async function confirmTeamMemberLogin(
+  memberId: string,
+  confirmationToken: string,
+  email: string,
+  role: string
+): Promise<{
   userId: string;
   email: string;
   name: string;
@@ -9070,6 +9075,8 @@ export async function confirmTeamMemberLogin(memberId: string, confirmationToken
   const result = await callTeamMemberProvisioningTool('confirm_create_team_member_login', {
     memberId,
     confirmationToken,
+    email,
+    role,
   });
   if (!result.success || !result.userId || !result.temporaryPassword) {
     throw new Error('The Supabase Auth account was not created successfully.');
