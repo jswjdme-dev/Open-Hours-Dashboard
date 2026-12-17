@@ -62,6 +62,55 @@ function validatePackageTiers(packages: unknown): asserts packages is Array<{
   }
 }
 
+const DEFAULT_PACKAGES_SETTINGS = {
+  packages: [
+    {
+      id: 'regular',
+      name: 'Regular Care',
+      startingPriceEUR: 450,
+      currency: 'EUR',
+      featureList: [
+        'Single responsive website experience',
+        'Mobile optimization & speed tuning',
+        'Continuous SSL, security monitoring & hosting',
+        'Monthly content update allowance',
+        'Dedicated account manager support',
+      ],
+      isStartingFrom: true,
+    },
+    {
+      id: 'advanced',
+      name: 'Advanced Growth',
+      startingPriceEUR: 750,
+      currency: 'EUR',
+      featureList: [
+        'Multi-page dynamic digital presence',
+        'Lead capture form & workflow routing',
+        'Quarterly design & section updates',
+        'Google Business Profile integration',
+        'Priority technical SLA & weekly backups',
+      ],
+      isStartingFrom: true,
+    },
+    {
+      id: 'premium',
+      name: 'Premium Custom',
+      startingPriceEUR: 1200,
+      currency: 'EUR',
+      featureList: [
+        'Custom bespoke website architecture',
+        'Multi-location or multi-service routing',
+        'Advanced booking / enquiry workflows',
+        'Continuous conversion rate optimization',
+        'Strategic quarterly review & dedicated developer',
+      ],
+      isStartingFrom: true,
+    },
+  ],
+  updatedAt: '2026-10-15T12:00:00Z',
+  updatedBy: 'Founder',
+};
+
 const PACKAGE_TIER_SCHEMA = {
   type: 'object',
   properties: {
@@ -402,7 +451,21 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
     requiresFinanceAccess: true,
     allowedRoles: ADMIN_AM_ROLES,
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    handler: async (_args, { store }) => (await store.getSetting('packages_settings')) || {},
+    handler: async (_args, { store }) => {
+      const configured = await store.getSetting('packages_settings');
+      // Match the Settings UI's seeded defaults when this workspace has never
+      // explicitly saved package pricing to Supabase.
+      if (!configured || !Array.isArray(configured.packages) || configured.packages.length < 3) {
+        return {
+          ...DEFAULT_PACKAGES_SETTINGS,
+          packages: DEFAULT_PACKAGES_SETTINGS.packages.map((tier) => ({
+            ...tier,
+            featureList: [...tier.featureList],
+          })),
+        };
+      }
+      return configured;
+    },
   },
   {
     name: 'prepare_update_packages_settings',
