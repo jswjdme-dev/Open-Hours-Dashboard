@@ -11967,12 +11967,36 @@ export async function removeMemberFromSubTeam(
     throw new Error('Cannot remove manager from sub-team. Please assign a new manager first.');
   }
 
-  const idx = subTeamMembersStore.findIndex(
-    (m) => m.subTeamId === subTeamId && m.memberId === memberId
+  const matchingAssignments = subTeamMembersStore.filter(
+    (membership) => membership.subTeamId === subTeamId && membership.memberId === memberId
   );
-  if (idx === -1) return false;
+  if (matchingAssignments.length === 0) return false;
 
-  subTeamMembersStore.splice(idx, 1);
+  // Collection snapshot sync is upsert-only; explicitly remove the canonical
+  // remote rows before dropping local memberships so they do not reappear on reload.
+  if (isSupabaseConfigured && supabase) {
+    const recordIds = [...new Set(matchingAssignments.map(
+      (membership) =>
+        (membership as SubTeamMember & { id?: string }).id || `${subTeamId}:${memberId}`
+    ))];
+    for (const recordId of recordIds) {
+      const { error } = await supabase
+        .from('mcp_workspace_records')
+        .delete()
+        .eq('collection', 'subTeamMembers')
+        .eq('record_id', recordId);
+      if (error) {
+        throw new Error(`Failed to remove the sub-team member assignment from Supabase: ${error.message}`);
+      }
+    }
+  }
+
+  for (let index = subTeamMembersStore.length - 1; index >= 0; index -= 1) {
+    const membership = subTeamMembersStore[index];
+    if (membership.subTeamId === subTeamId && membership.memberId === memberId) {
+      subTeamMembersStore.splice(index, 1);
+    }
+  }
 
   const team = subTeamsStore.find((t) => t.id === subTeamId);
   const member = teamMembersStore.find((m) => m.id === memberId);
