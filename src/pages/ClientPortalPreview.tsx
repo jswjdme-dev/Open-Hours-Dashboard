@@ -47,6 +47,7 @@ import {
 } from '../types/index.ts';
 import {
   getClientPortalViewModel,
+  hydrateWorkspaceFromSupabase,
   submitClientRequestResponse,
   clientPortalRaiseTicket,
   getClientById,
@@ -278,10 +279,24 @@ export const ClientPortalPreview: React.FC<ClientPortalPreviewProps> = ({
     setLoading(true);
     setLoadError(null);
     try {
-      const [vm, rawClient] = await Promise.all([
+      let [vm, rawClient] = await Promise.all([
         getClientPortalViewModel(clientId),
         getClientById(clientId),
       ]);
+
+      // A fresh sign-in can establish its profile before the scoped workspace
+      // records finish hydrating. Retry once after hydration to avoid a false
+      // "portal not found" result for a valid linked Client account.
+      if (!vm && !isPreview && isSupabaseAuth) {
+        const hydration = await hydrateWorkspaceFromSupabase();
+        if (hydration.connected) {
+          [vm, rawClient] = await Promise.all([
+            getClientPortalViewModel(clientId),
+            getClientById(clientId),
+          ]);
+        }
+      }
+
       if (!vm) {
         setData(null);
         setLoadError('We could not find this client portal right now.');
