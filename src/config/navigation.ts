@@ -112,6 +112,7 @@ export const NAVIGATION_CONFIG: NavigationConfig = {
           label: 'Partnerships',
           icon: 'Handshake',
           built: true,
+          allowedRoles: ['Admin', 'Account Manager'],
         },
       ],
     },
