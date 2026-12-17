@@ -165,11 +165,10 @@ export const WORKSPACE_COLLECTION_MAP: Record<string, CollectionTableMeta> = {
       type: r.type || 'email',
       reason: r.reason || 'Other',
       date_added: r.dateAdded || new Date().toISOString().split('T')[0],
-      added_by: r.addedBy || 'Admin',
+      added_by: r.addedBy || null,
       notes: r.notes || null,
       archived_at: isoOrNull(r.archivedAt),
       is_demo: Boolean(r.isDemo),
-      updated_at: new Date().toISOString(),
     }),
   },
   partners: {
@@ -679,13 +678,16 @@ export function hydrateWorkspaceStorageRow(row: any, privateRows: any[] = []): a
 export function hydrateRowFromDb(collection: string, row: any): any {
   if (!row) return row;
   if (collection === 'suppression') {
+    const isUuid =
+      typeof row.added_by === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.added_by.trim());
     return {
-      id: row.id,
+      id: String(row.id),
       contactValue: row.contact_value,
       type: row.type,
       reason: row.reason,
       dateAdded: row.date_added || (row.created_at ? String(row.created_at).split('T')[0] : ''),
-      addedBy: row.added_by || 'Admin',
+      addedBy: isUuid ? 'Founder' : (row.added_by || 'Admin'),
       notes: row.notes || undefined,
       archivedAt: row.archived_at || null,
       isDemo: Boolean(row.is_demo),
@@ -733,7 +735,12 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
     async upsertRecord(collection: string, record: any): Promise<any> {
       const meta = WORKSPACE_COLLECTION_MAP[collection];
       if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
-      const { workspaceRow, privateRows } = toWorkspaceStorageRows(collection, record);
+      // suppression_list uses auth.users UUID for added_by; keep the display
+      // name in the tool result, but persist the authenticated actor UUID.
+      const storageRecord = collection === 'suppression'
+        ? { ...record, addedBy: actor.userId }
+        : record;
+      const { workspaceRow, privateRows } = toWorkspaceStorageRows(collection, storageRecord);
       const table = collection === 'suppression' ? 'suppression_list' : 'mcp_workspace_records';
       const conflict = collection === 'suppression' ? 'id' : 'collection,record_id';
       const { error } = await userClient.from(table).upsert(workspaceRow, { onConflict: conflict });
@@ -751,7 +758,12 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
       const meta = WORKSPACE_COLLECTION_MAP[collection];
       if (!meta) throw new Error(`Unknown workspace collection "${collection}".`);
       if (records.length === 0) return [];
-      const rows = records.map((r) => toWorkspaceStorageRows(collection, r));
+      const rows = records.map((r) =>
+        toWorkspaceStorageRows(
+          collection,
+          collection === 'suppression' ? { ...r, addedBy: actor.userId } : r
+        )
+      );
       const table = collection === 'suppression' ? 'suppression_list' : 'mcp_workspace_records';
       const workspaceRows = rows.map((row) => row.workspaceRow);
       const conflict = collection === 'suppression' ? 'id' : 'collection,record_id';
