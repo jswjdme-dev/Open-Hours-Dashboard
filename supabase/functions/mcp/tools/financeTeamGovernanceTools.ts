@@ -24,6 +24,58 @@ import {
   computeTeamPerformance,
 } from '../domainAnalytics.ts';
 
+function validatePackageTiers(packages: unknown): asserts packages is Array<{
+  id: string;
+  name: string;
+  startingPriceEUR: number;
+  currency: string;
+  featureList: string[];
+  isStartingFrom: boolean;
+}> {
+  if (!Array.isArray(packages) || packages.length < 3) {
+    throw new Error('Packages configuration must contain all 3 tiers.');
+  }
+  const ids = new Set<string>();
+  for (const [index, raw] of packages.entries()) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error(`Package tier ${index + 1} must be an object.`);
+    }
+    const tier = raw as Record<string, unknown>;
+    for (const field of ['id', 'name', 'currency'] as const) {
+      if (typeof tier[field] !== 'string' || !tier[field].trim()) {
+        throw new Error(`Package tier ${index + 1} requires a non-empty ${field}.`);
+      }
+    }
+    if (ids.has(tier.id as string)) {
+      throw new Error(`Package tier ID "${tier.id}" must be unique.`);
+    }
+    ids.add(tier.id as string);
+    if (typeof tier.startingPriceEUR !== 'number' || !Number.isFinite(tier.startingPriceEUR) || tier.startingPriceEUR < 0) {
+      throw new Error(`Package tier "${tier.id}" requires a non-negative numeric startingPriceEUR.`);
+    }
+    if (!Array.isArray(tier.featureList) || !tier.featureList.every((feature) => typeof feature === 'string')) {
+      throw new Error(`Package tier "${tier.id}" requires a featureList array of strings.`);
+    }
+    if (typeof tier.isStartingFrom !== 'boolean') {
+      throw new Error(`Package tier "${tier.id}" requires a boolean isStartingFrom value.`);
+    }
+  }
+}
+
+const PACKAGE_TIER_SCHEMA = {
+  type: 'object',
+  properties: {
+    id: { type: 'string', minLength: 1 },
+    name: { type: 'string', minLength: 1 },
+    startingPriceEUR: { type: 'number', minimum: 0 },
+    currency: { type: 'string', minLength: 1 },
+    featureList: { type: 'array', items: { type: 'string' } },
+    isStartingFrom: { type: 'boolean' },
+  },
+  required: ['id', 'name', 'startingPriceEUR', 'currency', 'featureList', 'isStartingFrom'],
+  additionalProperties: false,
+};
+
 export const financeTeamGovernanceTools: McpToolDefinition[] = [
   // ========================================================================
   // BUSINESS / FINANCE (Strict Admin & authorized AM ONLY)
@@ -364,17 +416,19 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
     allowedRoles: ['Admin'],
     inputSchema: {
       type: 'object',
-      properties: { packages: { type: 'array', minItems: 1 } },
+      properties: { packages: { type: 'array', minItems: 3, items: PACKAGE_TIER_SCHEMA } },
       required: ['packages'],
       additionalProperties: false,
     },
-    handler: async (args, { actor, confirmationService }) =>
-      confirmationService.prepare({
+    handler: async (args, { actor, confirmationService }) => {
+      validatePackageTiers(args.packages);
+      return confirmationService.prepare({
         actor,
         confirmToolName: 'confirm_update_packages_settings',
         payload: args,
         previewSummary: { packageCount: args.packages.length },
-      }),
+      });
+    },
   },
   {
     name: 'confirm_update_packages_settings',
@@ -390,12 +444,13 @@ export const financeTeamGovernanceTools: McpToolDefinition[] = [
       type: 'object',
       properties: {
         confirmationToken: { type: 'string', minLength: 10 },
-        packages: { type: 'array', minItems: 1 },
+        packages: { type: 'array', minItems: 3, items: PACKAGE_TIER_SCHEMA },
       },
       required: ['confirmationToken', 'packages'],
       additionalProperties: false,
     },
     handler: async (args, { actor, store, confirmationService }) => {
+      validatePackageTiers(args.packages);
       const { confirmationToken, ...payload } = args;
       const consumed = await confirmationService.consume({
         actor,
