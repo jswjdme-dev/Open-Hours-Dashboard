@@ -1141,6 +1141,31 @@ export function createSupabaseMcpStore(userClient: SupabaseClient, actor: McpAct
       return data || [];
     },
 
+    async listNotificationReadReceiptIds(readerUserId: string, notificationIds: string[]): Promise<string[]> {
+      if (notificationIds.length === 0) return [];
+      const { data, error } = await userClient
+        .from('notification_read_receipts')
+        .select('notification_id')
+        .eq('reader_user_id', readerUserId)
+        .in('notification_id', notificationIds);
+      if (error) throw new Error(error.message);
+      return (data || []).map((row: any) => String(row.notification_id));
+    },
+
+    async saveNotificationReadReceipt(notificationId: string, readerUserId: string): Promise<void> {
+      const { error } = await userClient
+        .from('notification_read_receipts')
+        .upsert(
+          {
+            notification_id: notificationId,
+            reader_user_id: readerUserId,
+            read_at: new Date().toISOString(),
+          },
+          { onConflict: 'notification_id,reader_user_id' }
+        );
+      if (error) throw new Error(error.message);
+    },
+
     async listConnectedApps(userId?: string): Promise<any[]> {
       let query = userClient
         .from('mcp_connected_apps')

@@ -3827,6 +3827,22 @@ export async function getLeadActivities(leadId?: string): Promise<LeadActivity[]
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
+/**
+ * Returns the caller's MCP tool invocation history, or the workspace-wide
+ * history for Admins. RLS enforces the same boundary at the database layer.
+ */
+export async function getMcpAuditLogs(limit = 200): Promise<any[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const safeLimit = Math.max(1, Math.min(500, Math.trunc(limit) || 200));
+  const { data, error } = await supabase
+    .from('mcp_audit_logs')
+    .select('id,actor_user_id,actor_email,actor_role,tool_name,action_type,resource_type,resource_id,status,error_message,created_at')
+    .order('created_at', { ascending: false })
+    .limit(safeLimit);
+  if (error) throw new Error(`Unable to load MCP audit history: ${error.message}`);
+  return data || [];
+}
+
 export async function addLeadActivity(
   activity: Omit<LeadActivity, 'id' | 'createdAt'>
 ): Promise<LeadActivity> {
@@ -10084,40 +10100,166 @@ export async function getMyAssignedTasks(memberId: string): Promise<ProjectStage
 // IN-APP NOTIFICATIONS API
 // ------------------------------------------
 
-export async function getNotifications(memberId?: string): Promise<InAppNotification[]> {
-  await delay(60);
-  let list = [...notificationsStore];
-  if (memberId) {
-    list = list.filter((n) => n.recipientId === memberId || n.recipientId === 'all');
-  }
-  return list;
-}
+async function getNotificationReadReceiptIds(
+  readerUserId: string | null | undefined,
+  notificationIds: string[],
+  useRemoteReceipts = true
+): Promise<Set<string>> {
+  const readIds = new Set<string>();
+  if (!readerUserId) return readIds;
 
-export async function markNotificationRead(id: string): Promise<void> {
-  await delay(50);
-  const n = notificationsStore.find((x) => x.id === id);
-  if (n) {
-    n.read = true;
-    saveStateToStorage();
-  }
-}
-
-export async function markAllNotificationsRead(memberId?: string): Promise<void> {
-  await delay(60);
-  notificationsStore.forEach((n) => {
-    if (!memberId || n.recipientId === memberId || n.recipientId === 'all') {
-      n.read = true;
+  notificationsStore.forEach((notification) => {
+    if (notification.readByUserIds?.includes(readerUserId)) {
+      readIds.add(notification.id);
     }
+  });
+
+  if (!useRemoteReceipts || !isSupabaseConfigured || !supabase || notificationIds.length === 0) {
+    return readIds;
+  }
+
+  const { data, error } = await supabase
+    .from('notification_read_receipts')
+    .select('notification_id')
+    .eq('reader_user_id', readerUserId)
+    .in('notification_id', notificationIds);
+  if (error) {
+    throw new Error(`Unable to load notification read receipts: ${error.message}`);
+  }
+  (data || []).forEach((row: any) => readIds.add(String(row.notification_id)));
+  return readIds;
+}
+
+function isNotificationVisibleToMember(
+  notification: InAppNotification,
+  memberId: string | null | undefined,
+  isAdmin: boolean,
+  viewerRole?: string | null
+): boolean {
+  const normalizeRoleKey = (role: string) => role.toLowerCase().replace(/[_-]/g, ' ').trim();
+  const roleVisible = isAdmin || !notification.targetRole ||
+    Boolean(viewerRole && normalizeRoleKey(notification.targetRole) === normalizeRoleKey(viewerRole));
+  return roleVisible && (
+    isAdmin || notification.recipientId === 'all' ||
+    Boolean(memberId && notification.recipientId === memberId)
+  );
+}
+
+export async function getNotifications(
+  memberId?: string | null,
+  readerUserId?: string | null,
+  isAdmin = false,
+  viewerRole?: string | null,
+  useRemoteReceipts = true
+): Promise<InAppNotification[]> {
+  await delay(60);
+  const visible = notificationsStore.filter((notification) =>
+    isNotificationVisibleToMember(notification, memberId, isAdmin, viewerRole)
+  );
+  const readIds = await getNotificationReadReceiptIds(
+    readerUserId,
+    visible.map((notification) => notification.id),
+    useRemoteReceipts
+  );
+
+  return visible.map((notification) => ({
+    ...notification,
+    read: Boolean(notification.read || readIds.has(notification.id)),
+  }));
+}
+
+export async function markNotificationRead(
+  id: string,
+  memberId?: string | null,
+  readerUserId?: string | null,
+  isAdmin = false,
+  viewerRole?: string | null,
+  useRemoteReceipts = true
+): Promise<void> {
+  await delay(50);
+  if (!readerUserId) {
+    throw new Error('An authenticated user is required to mark notifications as read.');
+  }
+
+  const notification = notificationsStore.find((item) => item.id === id);
+  if (!notification || !isNotificationVisibleToMember(notification, memberId, isAdmin, viewerRole)) {
+    throw new Error('Notification not found or not visible to this user.');
+  }
+
+  if (notification.read) return;
+
+  if (useRemoteReceipts && isSupabaseConfigured && supabase) {
+    const { error } = await supabase
+      .from('notification_read_receipts')
+      .upsert(
+        {
+          notification_id: notification.id,
+          reader_user_id: readerUserId,
+          read_at: new Date().toISOString(),
+        },
+        { onConflict: 'notification_id,reader_user_id' }
+      );
+    if (error) throw new Error(`Unable to mark notification as read: ${error.message}`);
+    return;
+  }
+
+  const readByUserIds = new Set(notification.readByUserIds || []);
+  readByUserIds.add(readerUserId);
+  notification.readByUserIds = [...readByUserIds];
+  saveStateToStorage();
+}
+
+export async function markAllNotificationsRead(
+  memberId?: string | null,
+  readerUserId?: string | null,
+  isAdmin = false,
+  viewerRole?: string | null,
+  useRemoteReceipts = true
+): Promise<void> {
+  await delay(60);
+  if (!readerUserId) {
+    throw new Error('An authenticated user is required to mark notifications as read.');
+  }
+
+  const visibleUnread = notificationsStore.filter((notification) =>
+    isNotificationVisibleToMember(notification, memberId, isAdmin, viewerRole) && !notification.read
+  );
+  if (visibleUnread.length === 0) return;
+
+  if (useRemoteReceipts && isSupabaseConfigured && supabase) {
+    const now = new Date().toISOString();
+    const rows = visibleUnread.map((notification) => ({
+      notification_id: notification.id,
+      reader_user_id: readerUserId,
+      read_at: now,
+    }));
+    const { error } = await supabase
+      .from('notification_read_receipts')
+      .upsert(rows, { onConflict: 'notification_id,reader_user_id' });
+    if (error) throw new Error(`Unable to mark notifications as read: ${error.message}`);
+    return;
+  }
+
+  visibleUnread.forEach((notification) => {
+    const readByUserIds = new Set(notification.readByUserIds || []);
+    readByUserIds.add(readerUserId);
+    notification.readByUserIds = [...readByUserIds];
   });
   saveStateToStorage();
 }
 
-export async function getUnreadNotificationCount(memberId?: string): Promise<number> {
+export async function getUnreadNotificationCount(
+  memberId?: string | null,
+  readerUserId?: string | null,
+  isAdmin = false,
+  viewerRole?: string | null,
+  useRemoteReceipts = true
+): Promise<number> {
   await delay(50);
-  return notificationsStore.filter((n) => (!memberId || n.recipientId === memberId || n.recipientId === 'all') && !n.read).length;
+  const notifications = await getNotifications(memberId, readerUserId, isAdmin, viewerRole, useRemoteReceipts);
+  return notifications.filter((notification) => !notification.read).length;
 }
 
-// ------------------------------------------
 // MONTHLY REPORT SCHEDULE & REPORTS API
 // ------------------------------------------
 

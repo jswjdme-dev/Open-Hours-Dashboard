@@ -9,6 +9,7 @@ import {
   markNotificationRead,
   markAllNotificationsRead,
   getUnreadNotificationCount,
+  getTeamMembers,
   exportWorkspaceBackupJson,
 } from '../../data/repo.ts';
 import { Trash2, CheckCircle2, Bell, LogIn, Search, Menu, LogOut, User as UserIcon, AlertTriangle, Download } from 'lucide-react';
@@ -58,14 +59,42 @@ export const AppShell: React.FC<AppShellProps> = ({
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notifications, setNotifications] = useState<InAppNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState<number>(0);
+  const [notificationScope, setNotificationScope] = useState<{
+    memberId: string | null;
+    readerUserId: string | null;
+    isAdmin: boolean;
+    useRemoteReceipts: boolean;
+  }>({ memberId: null, readerUserId: null, isAdmin: false, useRemoteReceipts: false });
 
   const loadNotifications = async () => {
-    const [list, count] = await Promise.all([
-      getNotifications(),
-      getUnreadNotificationCount(),
-    ]);
-    setNotifications(list);
-    setUnreadCount(count);
+    try {
+      const authUserId = profile?.id || user?.id || null;
+      const teamMembers = await getTeamMembers();
+      const matchedMember =
+        previewMember ||
+        (authUserId
+          ? teamMembers.find((member) => member.authUserId === authUserId || member.id === authUserId)
+          : teamMembers.find((member) => member.status === 'Active' && member.role === currentRole));
+
+      const scope = {
+        memberId: matchedMember?.id || null,
+        readerUserId: authUserId || matchedMember?.authUserId || matchedMember?.id || null,
+        isAdmin: currentRole === 'Admin',
+        useRemoteReceipts: Boolean(isSupabaseAuth && authUserId),
+      };
+      setNotificationScope(scope);
+
+      const [list, count] = await Promise.all([
+        getNotifications(scope.memberId, scope.readerUserId, scope.isAdmin, currentRole, scope.useRemoteReceipts),
+        getUnreadNotificationCount(scope.memberId, scope.readerUserId, scope.isAdmin, currentRole, scope.useRemoteReceipts),
+      ]);
+      setNotifications(list);
+      setUnreadCount(count);
+    } catch (error) {
+      setNotifications([]);
+      setUnreadCount(0);
+      setToastMsg(error instanceof Error ? error.message : 'Unable to load notifications.');
+    }
   };
 
   const openSignOutConfirmation = () => {
@@ -103,8 +132,17 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   useEffect(() => {
-    loadNotifications();
-  }, [currentView]);
+    void loadNotifications();
+    const refreshNotifications = () => {
+      void loadNotifications();
+    };
+    window.addEventListener('focus', refreshNotifications);
+    const refreshInterval = window.setInterval(refreshNotifications, 60_000);
+    return () => {
+      window.removeEventListener('focus', refreshNotifications);
+      window.clearInterval(refreshInterval);
+    };
+  }, [currentView, currentRole, profile?.id, user?.id, previewMember?.id]);
 
   useEffect(() => {
     const checkDemo = () => {
@@ -216,7 +254,11 @@ export const AppShell: React.FC<AppShellProps> = ({
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setNotificationsOpen(!notificationsOpen)}
+                onClick={() => {
+                  const opening = !notificationsOpen;
+                  setNotificationsOpen(opening);
+                  if (opening) void loadNotifications();
+                }}
                 className="w-9 h-9 rounded-full bg-white hover:bg-[#F9FAFB] border border-[#E5E7EB] flex items-center justify-center text-[#4B5563] hover:text-[#111827] transition-colors cursor-pointer relative shadow-2xs"
                 title="Notifications"
                 aria-label="View notifications"
@@ -245,8 +287,18 @@ export const AppShell: React.FC<AppShellProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          await markAllNotificationsRead();
-                          loadNotifications();
+                          try {
+                            await markAllNotificationsRead(
+                              notificationScope.memberId,
+                              notificationScope.readerUserId,
+                              notificationScope.isAdmin,
+                              currentRole,
+                              notificationScope.useRemoteReceipts
+                            );
+                            await loadNotifications();
+                          } catch (error) {
+                            setToastMsg(error instanceof Error ? error.message : 'Unable to mark notifications as read.');
+                          }
                         }}
                         className="text-[11px] font-medium text-[var(--accent)] hover:underline cursor-pointer"
                       >
@@ -266,8 +318,19 @@ export const AppShell: React.FC<AppShellProps> = ({
                           key={notif.id}
                           onClick={async () => {
                             if (!notif.read) {
-                              await markNotificationRead(notif.id);
-                              loadNotifications();
+                              try {
+                                await markNotificationRead(
+                                  notif.id,
+                                  notificationScope.memberId,
+                                  notificationScope.readerUserId,
+                                  notificationScope.isAdmin,
+                                  currentRole,
+                                  notificationScope.useRemoteReceipts
+                                );
+                                await loadNotifications();
+                              } catch (error) {
+                                setToastMsg(error instanceof Error ? error.message : 'Unable to mark notification as read.');
+                              }
                             }
                             setNotificationsOpen(false);
                             if (notif.taskId) {

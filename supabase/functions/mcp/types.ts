@@ -147,6 +147,8 @@ export interface McpBackendStore {
   saveIdempotency(rec: Omit<IdempotencyRecord, 'createdAt'>): Promise<void>;
   insertAuditLog(entry: AuditLogInput): Promise<void>;
   listAuditLogs(limit?: number): Promise<any[]>;
+  listNotificationReadReceiptIds?(readerUserId: string, notificationIds: string[]): Promise<string[]>;
+  saveNotificationReadReceipt?(notificationId: string, readerUserId: string): Promise<void>;
   listConnectedApps(userId?: string): Promise<any[]>;
   revokeConnectedApp(appId: string, actorUserId: string): Promise<boolean>;
   createWorkspaceBackup(label: string, source: string, actorUserId: string): Promise<any>;

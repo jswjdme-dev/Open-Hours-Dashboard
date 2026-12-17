@@ -192,12 +192,40 @@ export const identityAndOverviewTools: McpToolDefinition[] = [
       additionalProperties: false,
     },
     handler: async (args, { actor, store }) => {
-      const notifications = await store.listCollection('notifications');
-      const filtered = notifications.filter((n: any) => {
-        if (n.targetRole && n.targetRole !== actor.role && actor.role !== 'Admin') return false;
-        if (args.unreadOnly && n.read) return false;
-        return true;
-      });
+      const [notifications, teamMembers] = await Promise.all([
+        store.listCollection('notifications'),
+        actor.role === 'Admin' ? Promise.resolve([]) : store.listCollection('teamMembers'),
+      ]);
+      const ownMember = teamMembers.find(
+        (member: any) =>
+          (member.authUserId === actor.userId || member.id === actor.userId) &&
+          member.status === 'Active' &&
+          !member.deactivatedAt
+      );
+      const recipientVisible = (notification: any) =>
+        actor.role === 'Admin' ||
+        notification.recipientId === 'all' ||
+        Boolean(ownMember && notification.recipientId === ownMember.id);
+
+      const visible = notifications.filter((notification: any) =>
+        recipientVisible(notification) &&
+        (!notification.targetRole ||
+          String(notification.targetRole).toLowerCase().replace(/[_-]/g, ' ').trim() ===
+            String(actor.role).toLowerCase().replace(/[_-]/g, ' ').trim() ||
+          actor.role === 'Admin')
+      );
+      const receiptIds = store.listNotificationReadReceiptIds
+        ? new Set(await store.listNotificationReadReceiptIds(actor.userId, visible.map((n: any) => n.id)))
+        : new Set<string>();
+
+      const filtered = visible
+        .map((notification: any) => ({
+          ...notification,
+          read: Boolean(notification.read || receiptIds.has(notification.id) ||
+            notification.readByUserIds?.includes(actor.userId)),
+        }))
+        .filter((notification: any) => !args.unreadOnly || !notification.read);
+
       return paginateList(filtered, args.limit, args.offset);
     },
   },
@@ -216,13 +244,41 @@ export const identityAndOverviewTools: McpToolDefinition[] = [
       required: ['notificationId'],
       additionalProperties: false,
     },
-    handler: async (args, { store }) => {
-      const notifications = await store.listCollection('notifications');
-      const found = notifications.find((n: any) => n.id === args.notificationId);
-      if (!found) throw new Error(`Notification "${args.notificationId}" not found.`);
-      const updated = { ...found, read: true };
-      await store.upsertRecord('notifications', updated);
-      return updated;
+    handler: async (args, { actor, store }) => {
+      const [notifications, teamMembers] = await Promise.all([
+        store.listCollection('notifications'),
+        actor.role === 'Admin' ? Promise.resolve([]) : store.listCollection('teamMembers'),
+      ]);
+      const found = notifications.find((notification: any) => notification.id === args.notificationId);
+      const ownMember = teamMembers.find(
+        (member: any) =>
+          (member.authUserId === actor.userId || member.id === actor.userId) &&
+          member.status === 'Active' &&
+          !member.deactivatedAt
+      );
+      const canRead = Boolean(
+        found && (
+          actor.role === 'Admin' ||
+          found.recipientId === 'all' ||
+          (ownMember && found.recipientId === ownMember.id)
+        )
+      );
+      if (!canRead) {
+        throw new Error('Notification not found or not visible to this user.');
+      }
+
+      if (found.read) return found;
+      if (store.saveNotificationReadReceipt) {
+        await store.saveNotificationReadReceipt(found.id, actor.userId);
+      } else {
+        const readByUserIds = new Set(found.readByUserIds || []);
+        readByUserIds.add(actor.userId);
+        await store.upsertRecord('notifications', {
+          ...found,
+          readByUserIds: [...readByUserIds],
+        });
+      }
+      return { ...found, read: true };
     },
   },
   {
