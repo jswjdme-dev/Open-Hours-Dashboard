@@ -88,9 +88,9 @@ function getTeamMemberRolePermissionDefaults(role: string): Record<string, any> 
 
   if (role === 'Account Manager') {
     allNavKeys.forEach((key) => {
-      if (['payments', 'mrr', 'partner-fees', 'settings-backup', 'team-settings'].includes(key)) {
+      if (['payments', 'mrr', 'partner-fees', 'settings-backup', 'settings-consistency', 'team-settings'].includes(key)) {
         navigationAccess[key] = 'none';
-      } else if (['invoices', 'settings-audit', 'team-performance'].includes(key)) {
+      } else if (['invoices', 'settings-audit', 'team-performance', 'intelligence-performance', 'client-reports'].includes(key)) {
         navigationAccess[key] = 'view';
       } else {
         navigationAccess[key] = 'edit';
@@ -107,9 +107,9 @@ function getTeamMemberRolePermissionDefaults(role: string): Record<string, any> 
 
   if (role === 'Developer') {
     allNavKeys.forEach((key) => {
-      if (['delivery', 'client-requests', 'client-files', 'tickets', 'tasks', 'team-time-tracker'].includes(key)) {
+      if (['delivery', 'client-requests', 'client-files', 'tickets', 'tasks', 'team-time-tracker', 'team-my-work', 'studio-projects', 'studio-templates'].includes(key)) {
         navigationAccess[key] = 'edit';
-      } else if (['overview', 'clients', 'meetings', 'team-members', 'settings'].includes(key)) {
+      } else if (['overview', 'clients', 'client-reports', 'meetings', 'team-members', 'settings'].includes(key)) {
         navigationAccess[key] = 'view';
       } else {
         navigationAccess[key] = 'none';
@@ -126,9 +126,9 @@ function getTeamMemberRolePermissionDefaults(role: string): Record<string, any> 
 
   if (role === 'Ads Manager') {
     allNavKeys.forEach((key) => {
-      if (['reports-growth', 'growth-trend', 'growth-funnel', 'growth-comparison', 'outreach', 'intelligence-niche', 'team-time-tracker'].includes(key)) {
+      if (['reports-growth', 'growth-trend', 'growth-funnel', 'growth-comparison', 'outreach', 'intelligence-niche', 'team-time-tracker', 'team-my-work'].includes(key)) {
         navigationAccess[key] = 'edit';
-      } else if (['overview', 'leads', 'clients', 'team-members', 'settings'].includes(key)) {
+      } else if (['overview', 'leads', 'clients', 'client-reports', 'team-members', 'settings'].includes(key)) {
         navigationAccess[key] = 'view';
       } else {
         navigationAccess[key] = 'none';
