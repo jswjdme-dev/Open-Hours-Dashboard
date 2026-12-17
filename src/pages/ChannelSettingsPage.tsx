@@ -181,6 +181,7 @@ export const ChannelSettingsPage: React.FC<{
   const [stageType, setStageType] = useState<StageType>('Open');
   const [stageRequiresReason, setStageRequiresReason] = useState(false);
   const [stageRequiresDate, setStageRequiresDate] = useState(false);
+  const [stageError, setStageError] = useState<string | null>(null);
 
   // Archive error dialog
   const [archiveError, setArchiveError] = useState<string | null>(null);
@@ -300,22 +301,40 @@ export const ChannelSettingsPage: React.FC<{
 
   const handleSaveStage = async (e: React.FormEvent) => {
     e.preventDefault();
+    setStageError(null);
     if (!stageName.trim() || !selectedChannelId) return;
 
-    if (editingStage) {
-      await updateChannelStage(editingStage.id, {
-        name: stageName.trim(),
-        type: stageType,
-        requiresReason: stageType === 'Lost' ? true : stageRequiresReason,
-        requiresDate: stageType === 'NotNow' ? true : stageRequiresDate,
-      });
-    } else {
-      await createChannelStage(selectedChannelId, {
-        name: stageName.trim(),
-        type: stageType,
-        requiresReason: stageType === 'Lost' ? true : stageRequiresReason,
-        requiresDate: stageType === 'NotNow' ? true : stageRequiresDate,
-      });
+    const normalizedName = stageName.trim().toLowerCase();
+    const duplicate = stages.find(
+      (stage) =>
+        !stage.isArchived &&
+        stage.id !== editingStage?.id &&
+        stage.name.trim().toLowerCase() === normalizedName
+    );
+    if (duplicate) {
+      setStageError(`A stage named "${duplicate.name}" already exists for this channel.`);
+      return;
+    }
+
+    try {
+      if (editingStage) {
+        await updateChannelStage(editingStage.id, {
+          name: stageName.trim(),
+          type: stageType,
+          requiresReason: stageType === 'Lost' ? true : stageRequiresReason,
+          requiresDate: stageType === 'NotNow' ? true : stageRequiresDate,
+        });
+      } else {
+        await createChannelStage(selectedChannelId, {
+          name: stageName.trim(),
+          type: stageType,
+          requiresReason: stageType === 'Lost' ? true : stageRequiresReason,
+          requiresDate: stageType === 'NotNow' ? true : stageRequiresDate,
+        });
+      }
+    } catch (error) {
+      setStageError(error instanceof Error ? error.message : 'Failed to save stage.');
+      return;
     }
 
     setStageModalOpen(false);
@@ -798,6 +817,9 @@ export const ChannelSettingsPage: React.FC<{
                   onChange={(e) => setStageName(e.target.value)}
                   className="w-full text-xs bg-[#F9FAFB] border border-black/10 rounded-xl px-3 py-2.5 focus:outline-hidden focus:border-black"
                 />
+                {stageError && (
+                  <p role="alert" className="text-xs text-[#D92D50] mt-1">{stageError}</p>
+                )}
               </div>
 
               <div>

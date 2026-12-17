@@ -10780,22 +10780,37 @@ export async function archiveOutreachChannel(id: string): Promise<{ success: boo
 // 1B. PIPELINE STAGES PER CHANNEL
 // ------------------------------------------
 
+function dedupeActiveChannelStages(stages: ChannelPipelineStage[]): ChannelPipelineStage[] {
+  const byName = new Map<string, ChannelPipelineStage>();
+  for (const stage of stages) {
+    if (stage.isArchived) continue;
+    const key = `${stage.channelId}::${stage.name.trim().toLowerCase()}`;
+    const existing = byName.get(key);
+    const isStableDefault = stage.id === getDefaultChannelStageId(stage.channelId, stage.name);
+    const existingIsStableDefault = existing
+      ? existing.id === getDefaultChannelStageId(existing.channelId, existing.name)
+      : false;
+    if (!existing || (isStableDefault && !existingIsStableDefault)) {
+      byName.set(key, stage);
+    }
+  }
+  return [...byName.values()].sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
+}
+
 export async function getChannelStages(
   channelId: string,
   includeArchived = false
 ): Promise<ChannelPipelineStage[]> {
   await delay(60);
-  let list = channelStagesStore.filter((s) => s.channelId === channelId);
-  if (!includeArchived) {
-    list = list.filter((s) => !s.isArchived);
-  }
-  return list.sort((a, b) => a.order - b.order);
+  const list = channelStagesStore.filter((s) => s.channelId === channelId);
+  if (includeArchived) return list.sort((a, b) => a.order - b.order);
+  return dedupeActiveChannelStages(list);
 }
 
 export async function getAllChannelStages(includeArchived = false): Promise<ChannelPipelineStage[]> {
   await delay(60);
   if (includeArchived) return [...channelStagesStore];
-  return channelStagesStore.filter((s) => !s.isArchived).sort((a, b) => a.order - b.order);
+  return dedupeActiveChannelStages(channelStagesStore);
 }
 
 export async function getDefaultStageTemplate(): Promise<
@@ -10815,6 +10830,11 @@ export async function createChannelStage(
 ): Promise<ChannelPipelineStage> {
   await delay(120);
   const existing = channelStagesStore.filter((s) => s.channelId === channelId && !s.isArchived);
+  const normalizedName = data.name.trim().toLowerCase();
+  const duplicate = existing.find((s) => s.name.trim().toLowerCase() === normalizedName);
+  if (duplicate) {
+    throw new Error(`A stage named "${duplicate.name}" already exists for this channel.`);
+  }
   const maxOrder = existing.length > 0 ? Math.max(...existing.map((s) => s.order)) : -1;
 
   const newStage: ChannelPipelineStage = {
@@ -10852,6 +10872,19 @@ export async function updateChannelStage(
   await delay(100);
   const idx = channelStagesStore.findIndex((s) => s.id === id);
   if (idx === -1) return null;
+
+  const current = channelStagesStore[idx];
+  const nextName = typeof updates.name === 'string' ? updates.name.trim() : current.name;
+  const nextChannelId = updates.channelId || current.channelId;
+  const duplicate = channelStagesStore.find((stage, otherIndex) =>
+    otherIndex !== idx &&
+    stage.channelId === nextChannelId &&
+    !stage.isArchived &&
+    stage.name.trim().toLowerCase() === nextName.toLowerCase()
+  );
+  if (duplicate) {
+    throw new Error(`A stage named "${duplicate.name}" already exists for this channel.`);
+  }
 
   channelStagesStore[idx] = {
     ...channelStagesStore[idx],
@@ -10908,7 +10941,9 @@ export async function archiveChannelStage(id: string): Promise<{ success: boolea
   const leadsInStage = leadsStore.filter((l) => {
     if (l.archivedAt) return false;
     if (l.channelStageId === id) return true;
-    if (l.stage === stage.name && (l.channelId === stage.channelId || !l.channelId)) return true;
+    // Only use the legacy name fallback when the lead has no explicit stage ID.
+    // Otherwise another same-named (duplicate) stage must not block archiving.
+    if (!l.channelStageId && l.stage === stage.name && (l.channelId === stage.channelId || !l.channelId)) return true;
     return false;
   });
 
@@ -11079,18 +11114,16 @@ export async function getChannelPipelineSummary(channelId?: string): Promise<{
     : outreachChannelsStore.filter((c) => !c.isArchived);
 
   return channels.map((chan) => {
-    const stages = channelStagesStore
-      .filter((s) => s.channelId === chan.id && !s.isArchived)
-      .sort((a, b) => a.order - b.order)
-      .map((stg) => {
-        const leadCount = leadsStore.filter((l) => {
-          if (l.archivedAt) return false;
-          if (l.channelStageId === stg.id) return true;
-          if (l.stage === stg.name && (l.channelId === chan.id || !l.channelId)) return true;
-          return false;
-        }).length;
-        return { ...stg, leadCount };
-      });
+    const stages = dedupeActiveChannelStages(
+      channelStagesStore.filter((s) => s.channelId === chan.id && !s.isArchived)
+    ).map((stg) => {
+      const leadCount = leadsStore.filter((l) => {
+        if (l.archivedAt) return false;
+        if (l.channelStageId) return l.channelStageId === stg.id;
+        return l.stage === stg.name && (l.channelId === chan.id || !l.channelId);
+      }).length;
+      return { ...stg, leadCount };
+    });
 
     const totalLeads = stages.reduce((acc, s) => acc + s.leadCount, 0);
     return { channel: chan, stages, totalLeads };
