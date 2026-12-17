@@ -13155,12 +13155,13 @@ export async function shareClientSuggestion(
   notificationsStore.unshift({
     id: `notif_${Date.now()}`,
     recipientId: client?.id || suggestion.clientId,
+    targetRole: 'Client',
     title: `New Recommendation Available: ${suggestion.title}`,
     message: `${actor} shared a new ${suggestion.type} recommendation with your team.`,
     read: false,
     createdAt: new Date().toLocaleString(),
     clientId: suggestion.clientId,
-    isDemo: true,
+    isDemo: Boolean(suggestion.isDemo ?? client?.isDemo ?? false),
   });
 
   leadActivitiesStore.unshift({
@@ -13282,7 +13283,7 @@ export async function clientPortalRespondToSuggestion(
       read: false,
       createdAt: new Date().toLocaleString(),
       clientId: client.id,
-      isDemo: true,
+      isDemo: Boolean(suggestion.isDemo ?? client.isDemo ?? false),
     });
 
     // 2. Follow-up task due next day
@@ -15549,11 +15550,14 @@ export async function shareWebsiteProjectToClient(
   // In-app notification
   notificationsStore.unshift({
     id: `notif_${Date.now()}_proj_shared`,
-    recipientId: 'all',
-    title: 'Website concept shared to client portal',
-    message: `Website project "${project.title}" (v${project.version}) shared to ${client?.businessName || 'Client'}. Visible in Client Portal.`,
+    recipientId: project.clientId,
+    targetRole: 'Client',
+    title: 'New website concept available',
+    message: `Your team shared website concept "${project.title}" (v${project.version}) with you.`,
     read: false,
     createdAt: now,
+    clientId: project.clientId,
+    isDemo: Boolean(project.isDemo ?? client?.isDemo ?? false),
   });
 
   // Audit row
@@ -17089,6 +17093,7 @@ export async function addDemoPin(params: {
     notificationsStore.unshift({
       id: `notif_${Date.now()}_pin`,
       recipientId: project?.clientId || 'client',
+      targetRole: 'Client',
       title: `New feedback note on pin #${pinNumber}`,
       message: `${params.authorName} noted on preview: "${cleanComment.slice(0, 80)}"`,
       read: false,
@@ -17163,6 +17168,7 @@ export async function addPinReply(
     notificationsStore.unshift({
       id: `notif_${Date.now()}_pin_reply`,
       recipientId: project?.clientId || 'client',
+      targetRole: 'Client',
       title: `Reply on pin #${pin.pinNumber} from ${authorName}`,
       message: `"${cleanComment.slice(0, 80)}"`,
       read: false,
