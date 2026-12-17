@@ -724,8 +724,9 @@ function normalizeTeamRole(raw: unknown): string {
 
 function normalizeTeamStatus(raw: unknown, profileIsActive?: boolean): 'Active' | 'Invited' | 'Deactivated' {
   const status = String(raw || '').trim().toLowerCase();
-  if (status === 'deactivated' || profileIsActive === false) return 'Deactivated';
+  if (status === 'deactivated') return 'Deactivated';
   if (status === 'invited') return 'Invited';
+  if (profileIsActive === false) return 'Deactivated';
   return 'Active';
 }
 
