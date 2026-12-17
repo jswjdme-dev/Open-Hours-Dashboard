@@ -10135,8 +10135,9 @@ function isNotificationVisibleToMember(
   isAdmin: boolean,
   viewerRole?: string | null
 ): boolean {
+  const normalizeRoleKey = (role: string) => role.toLowerCase().replace(/[_-]/g, ' ').trim();
   const roleVisible = isAdmin || !notification.targetRole ||
-    Boolean(viewerRole && notification.targetRole === viewerRole);
+    Boolean(viewerRole && normalizeRoleKey(notification.targetRole) === normalizeRoleKey(viewerRole));
   return roleVisible && (
     isAdmin || notification.recipientId === 'all' ||
     Boolean(memberId && notification.recipientId === memberId)
