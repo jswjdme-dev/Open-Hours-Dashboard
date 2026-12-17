@@ -35,7 +35,7 @@ function assertClientScope(actor: any, clientId: string) {
 
 function parseFileSizeLabel(value?: string): { label: string; bytes: number } {
   const label = String(value || '120 KB').trim();
-  const match = /^(\\d+(?:\\.\\d+)?)\\s*(B|KB|MB|GB)$/i.exec(label);
+  const match = /^(\d+(?:\.\d+)?)\s*(B|KB|MB|GB)$/i.exec(label);
   if (!match) {
     throw new Error('File size must use a non-negative number with B, KB, MB, or GB (for example, 120 KB).');
   }
