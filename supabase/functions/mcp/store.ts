@@ -771,7 +771,7 @@ export async function listCanonicalTeamMembers(userClient: SupabaseClient): Prom
   if (userIds.length > 0) {
     const profileResult = await userClient
       .from('profiles')
-      .select('id,role,is_active,permissions')
+      .select('id,display_name,role,is_active,permissions')
       .in('id', userIds);
     if (profileResult.error) throw new Error('Failed to load team member access profiles: ' + profileResult.error.message);
     profileRows = profileResult.data || [];
