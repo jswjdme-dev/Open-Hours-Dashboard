@@ -11738,18 +11738,18 @@ export async function createSubTeam(
 
   // A client can belong to only one active sub-team. Preserve the old row as history.
   for (const clientId of uniqueClientIds) {
-    const existingActive = subTeamClientsStore.find(
+    const existingActive = subTeamClientsStore.filter(
       (assignment) => assignment.clientId === clientId && !assignment.unassignedAt
     );
-    if (existingActive) {
-      existingActive.unassignedAt = now;
-      const oldTeam = subTeamsStore.find((team) => team.id === existingActive.subTeamId);
-      const client = clientsStore.find((item) => item.id === clientId);
+    const client = clientsStore.find((item) => item.id === clientId);
+    for (const previousAssignment of existingActive) {
+      previousAssignment.unassignedAt = now;
+      const oldTeam = subTeamsStore.find((team) => team.id === previousAssignment.subTeamId);
       leadActivitiesStore.unshift({
         id: `act_${Date.now()}_${Math.random().toString(36).substring(2, 7)}_old`,
         leadId: 'team',
         type: 'note',
-        text: `Client "${client?.businessName || clientId}" unassigned from sub-team "${oldTeam?.name || existingActive.subTeamId}" (reassigned to "${newSubTeam.name}").`,
+        text: `Client "${client?.businessName || clientId}" unassigned from sub-team "${oldTeam?.name || previousAssignment.subTeamId}" (reassigned to "${newSubTeam.name}").`,
         createdAt: new Date().toLocaleString(),
         createdBy: actor,
       });
@@ -12017,23 +12017,28 @@ export async function assignClientToSubTeam(
   const client = clientsStore.find((c) => c.id === clientId);
   if (!client) throw new Error('Cannot assign an unknown client to a sub-team.');
 
-  const existingActive = subTeamClientsStore.find(
-    (c) => c.clientId === clientId && !c.unassignedAt
+  const existingActive = subTeamClientsStore.filter(
+    (assignment) => assignment.clientId === clientId && !assignment.unassignedAt
   );
-  if (existingActive) {
-    if (existingActive.subTeamId === subTeamId) {
-      return { ...existingActive };
-    }
-    existingActive.unassignedAt = now;
-    const oldTeam = subTeamsStore.find((t) => t.id === existingActive.subTeamId);
+  const retainedAssignment = existingActive.find((assignment) => assignment.subTeamId === subTeamId);
+  for (const previousAssignment of existingActive) {
+    if (previousAssignment === retainedAssignment) continue;
+    previousAssignment.unassignedAt = now;
+    const oldTeam = subTeamsStore.find((team) => team.id === previousAssignment.subTeamId);
     leadActivitiesStore.unshift({
-      id: `act_${Date.now()}_old`,
+      id: `act_${Date.now()}_${Math.random().toString(36).slice(2, 7)}_old`,
       leadId: 'team',
       type: 'note',
-      text: `Client "${client?.businessName || clientId}" unassigned from sub-team "${oldTeam?.name || existingActive.subTeamId}" (reassigned to "${targetSubTeam?.name || subTeamId}"). Actor: ${actor}.`,
+      text: `Client "${client.businessName}" unassigned from sub-team "${oldTeam?.name || previousAssignment.subTeamId}" (reassigned to "${targetSubTeam.name}"). Actor: ${actor}.`,
       createdAt: new Date().toLocaleString(),
       createdBy: actor,
     });
+  }
+  if (retainedAssignment) {
+    if (existingActive.length > 1) {
+      saveStateToStorage();
+    }
+    return { ...retainedAssignment };
   }
 
   const newAssignment: SubTeamClient = {
@@ -12041,6 +12046,7 @@ export async function assignClientToSubTeam(
     clientId,
     assignedAt: now,
     unassignedAt: null,
+    isDemo: false,
   };
   subTeamClientsStore.push(newAssignment);
 
@@ -12063,12 +12069,15 @@ export async function unassignClientFromSubTeam(
   actor = 'Admin'
 ): Promise<boolean> {
   await delay(100);
-  const assignment = subTeamClientsStore.find(
-    (c) => c.subTeamId === subTeamId && c.clientId === clientId && !c.unassignedAt
+  const assignments = subTeamClientsStore.filter(
+    (item) => item.subTeamId === subTeamId && item.clientId === clientId && !item.unassignedAt
   );
-  if (!assignment) return false;
+  if (assignments.length === 0) return false;
 
-  assignment.unassignedAt = new Date().toISOString();
+  const now = new Date().toISOString();
+  assignments.forEach((assignment) => {
+    assignment.unassignedAt = now;
+  });
 
   const team = subTeamsStore.find((t) => t.id === subTeamId);
   const client = clientsStore.find((c) => c.id === clientId);
