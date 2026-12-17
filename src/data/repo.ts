@@ -11810,6 +11810,7 @@ export async function updateSubTeam(
         memberId: updates.managerMemberId,
         roleLabel: 'Pod Lead / Manager',
         joinedAt: new Date().toISOString(),
+        isDemo: false,
       });
     }
   }
@@ -11879,10 +11880,10 @@ export async function addMemberToSubTeam(
   await delay(100);
   const subTeam = subTeamsStore.find((team) => team.id === subTeamId && !team.archivedAt);
   if (!subTeam) throw new Error('Cannot assign members to a missing or archived sub-team.');
-  const member = teamMembersStore.find(
+  const activeMember = teamMembersStore.find(
     (candidate) => candidate.id === memberId && candidate.status === 'Active' && !candidate.deactivatedAt
   );
-  if (!member) throw new Error('Only active Team Members can be assigned to a sub-team.');
+  if (!activeMember) throw new Error('Only active Team Members can be assigned to a sub-team.');
 
   const existing = subTeamMembersStore.find(
     (m) => m.subTeamId === subTeamId && m.memberId === memberId
@@ -11898,6 +11899,7 @@ export async function addMemberToSubTeam(
     memberId,
     roleLabel: roleLabel || 'Member',
     joinedAt: new Date().toISOString(),
+    isDemo: false,
   };
   subTeamMembersStore.push(newMember);
 
@@ -11926,10 +11928,10 @@ export async function updateSubTeamMemberRoleLabel(
   await delay(100);
   const subTeam = subTeamsStore.find((team) => team.id === subTeamId && !team.archivedAt);
   if (!subTeam) throw new Error('Cannot update membership on a missing or archived sub-team.');
-  const member = teamMembersStore.find(
+  const activeMember = teamMembersStore.find(
     (candidate) => candidate.id === memberId && candidate.status === 'Active' && !candidate.deactivatedAt
   );
-  if (!member) throw new Error('Only active Team Members can hold an active sub-team assignment.');
+  if (!activeMember) throw new Error('Only active Team Members can hold an active sub-team assignment.');
 
   const item = subTeamMembersStore.find(
     (m) => m.subTeamId === subTeamId && m.memberId === memberId
