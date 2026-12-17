@@ -17,6 +17,7 @@ import {
   X,
   ArrowRight,
   ShieldAlert,
+  KeyRound,
 } from 'lucide-react';
 import {
   TeamMemberProfile,
@@ -32,9 +33,12 @@ import {
   deactivateTeamMember,
   getTimeEntries,
   getTasks,
+  prepareTeamMemberLogin,
+  confirmTeamMemberLogin,
 } from '../../data/repo.ts';
 import { getRolePermissionDefaults } from '../../lib/team.ts';
 import { NAVIGATION_CONFIG } from '../../config/navigation.ts';
+import { GeneratedCredentialModal } from '../../components/auth/GeneratedCredentialModal.tsx';
 
 interface TeamMembersPageProps {
   currentRole: Role;
@@ -74,6 +78,13 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
   const [formHideFromClients, setFormHideFromClients] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [provisioningMemberId, setProvisioningMemberId] = useState<string | null>(null);
+  const [createdCredModal, setCreatedCredModal] = useState<{
+    loginId: string;
+    plaintext: string;
+    name: string;
+    role: string;
+  } | null>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -203,6 +214,32 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
     await loadData();
   };
 
+  const handleCreateLogin = async (member: TeamMemberProfile) => {
+    if (member.authUserId) return;
+    try {
+      const prepared = await prepareTeamMemberLogin(member.id);
+      const summary = prepared.previewSummary || {};
+      const approved = window.confirm(
+        `Create a real Supabase Auth login for ${summary.name || member.name} (${summary.email || member.email})?\n\nA temporary password will be generated and shown once. No email will be sent; you will need to share the password securely with the team member.`
+      );
+      if (!approved) return;
+
+      setProvisioningMemberId(member.id);
+      const created = await confirmTeamMemberLogin(member.id, prepared.confirmationToken, String(summary.email || member.email), String(summary.role || member.role));
+      setCreatedCredModal({
+        loginId: created.email,
+        plaintext: created.temporaryPassword,
+        name: created.name,
+        role: created.role,
+      });
+      await loadData();
+    } catch (err: any) {
+      window.alert(err?.message || 'Could not create the Supabase login.');
+    } finally {
+      setProvisioningMemberId(null);
+    }
+  };
+
   const filteredMembers = members.filter((m) => {
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
@@ -224,7 +261,7 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
       <div className="p-4 bg-blue-50 rounded-2xl border border-blue-200/70 text-xs text-blue-900 flex items-start gap-2.5">
         <ShieldCheck size={15} className="shrink-0 text-blue-700 mt-0.5" />
         <span>
-          <strong>Live Supabase directory:</strong> Team records, roles, permissions, and active status are stored in Supabase. Adding a directory record does not create a login account or send an invitation email; account provisioning is a separate step.
+          <strong>Live Supabase directory:</strong> Team records and access are stored in Supabase. Add a member first, then choose <strong>Create Login</strong> to provision a real Auth account. The temporary password is shown once; no email is sent.
         </span>
       </div>
 
@@ -387,6 +424,22 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
                               >
                                 Permissions
                               </button>
+                              {m.authUserId ? (
+                                <span className="px-2 py-1 rounded-full bg-emerald-50 text-emerald-800 text-[10px] font-bold">
+                                  Login linked
+                                </span>
+                              ) : m.status !== 'Deactivated' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCreateLogin(m)}
+                                  disabled={provisioningMemberId === m.id}
+                                  className="px-2.5 py-1 rounded-full bg-[#111111] text-white text-xs font-semibold hover:bg-black disabled:opacity-50 cursor-pointer inline-flex items-center gap-1"
+                                  title="Create a real Supabase Auth account"
+                                >
+                                  <KeyRound size={11} />
+                                  <span>{provisioningMemberId === m.id ? 'Creating...' : 'Create Login'}</span>
+                                </button>
+                              ) : null}
                               {onViewAsMember && (
                                 <button
                                   type="button"
@@ -683,12 +736,23 @@ export const TeamMembersPage: React.FC<TeamMembersPageProps> = ({
                   disabled={isSubmitting}
                   className="px-5 py-2.5 rounded-full bg-[#111111] text-white text-xs font-bold hover:bg-black cursor-pointer shadow-xs"
                 >
-                  {isSubmitting ? 'Saving...' : editingMember ? 'Update Member' : 'Create & Invite Member'}
+                  {isSubmitting ? 'Saving...' : editingMember ? 'Update Member' : 'Create Member'}
                 </button>
               </div>
             </form>
           </div>
         </div>
+      )}
+
+      {createdCredModal && (
+        <GeneratedCredentialModal
+          isOpen={true}
+          onClose={() => setCreatedCredModal(null)}
+          loginId={createdCredModal.loginId}
+          plaintextPassword={createdCredModal.plaintext}
+          roleLabel={`Supabase Auth · ${createdCredModal.role}`}
+          entityName={createdCredModal.name}
+        />
       )}
 
     </div>

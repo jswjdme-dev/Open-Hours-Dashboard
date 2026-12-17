@@ -222,7 +222,7 @@ async function handleJsonRpcMessage(
     const confirmationService = createConfirmationService(store);
     try {
       const { result, replayed } =
-        (tool.actionType === 'write' || tool.actionType === 'confirm') && tool.name !== 'create_portal_login'
+        (tool.actionType === 'write' || tool.actionType === 'confirm') && !['create_portal_login', 'confirm_create_team_member_login'].includes(tool.name)
           ? await runWithIdempotency(
               store,
               actor,
@@ -235,7 +235,7 @@ async function handleJsonRpcMessage(
                   store,
                   idempotencyKey,
                   confirmationService,
-                  authAdminClient: tool.name === 'create_portal_login' && actor.role === 'Admin' ? authAdminClient : null,
+                  authAdminClient: ['create_portal_login', 'confirm_create_team_member_login'].includes(tool.name) && actor.role === 'Admin' ? authAdminClient : null,
                 })
             )
           : {
@@ -244,7 +244,7 @@ async function handleJsonRpcMessage(
                 store,
                 idempotencyKey,
                 confirmationService,
-                authAdminClient: tool.name === 'create_portal_login' && actor.role === 'Admin' ? authAdminClient : null,
+                authAdminClient: ['create_portal_login', 'confirm_create_team_member_login'].includes(tool.name) && actor.role === 'Admin' ? authAdminClient : null,
               }),
               replayed: false,
             };

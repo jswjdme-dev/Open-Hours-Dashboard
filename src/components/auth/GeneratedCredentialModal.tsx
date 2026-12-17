@@ -61,7 +61,7 @@ export const GeneratedCredentialModal: React.FC<GeneratedCredentialModalProps> =
             <ShieldAlert size={16} className="text-[#B54708] shrink-0 mt-0.5" />
             <div className="text-[11px] text-[#B54708] leading-relaxed font-medium">
               <strong className="font-semibold">Security Notice: </strong>
-              Mock auth is NOT secure: do not hand credentials to real people until Supabase auth is live (Phase 5).
+              This is a real Supabase Auth account. The temporary password is shown only once and is not emailed. Share it with the team member through a secure channel, and ask them to change it after their first sign-in.
             </div>
           </div>
 
