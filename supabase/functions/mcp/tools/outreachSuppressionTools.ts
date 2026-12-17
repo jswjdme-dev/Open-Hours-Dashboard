@@ -10,6 +10,23 @@ import {
   todayIsoDate,
 } from './common.ts';
 
+function getStableDefaultChannelStageId(channelId: string, stageName: string): string {
+  const legacySuffixes: Record<string, string> = {
+    'new lead': '0',
+    contacted: '1',
+    replied: '2',
+    'audit sent': '3',
+    'proposal sent': '4',
+    won: '5',
+    lost: '6',
+    'not now': '7',
+  };
+  const normalizedName = String(stageName || '').trim().toLowerCase();
+  const slug = normalizedName.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const suffix = legacySuffixes[normalizedName] ?? slug;
+  return `stg_${channelId}_${suffix}`;
+}
+
 export const outreachSuppressionTools: McpToolDefinition[] = [
   {
     name: 'list_outreach_channels',
@@ -110,13 +127,9 @@ export const outreachSuppressionTools: McpToolDefinition[] = [
       for (const stage of visible) {
         const key = `${stage.channelId}::${String(stage.name || '').trim().toLowerCase()}`;
         const existing = byName.get(key);
-        const slug = String(stage.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-        const isStableDefault = stage.id === `stg_${stage.channelId}_${slug}`;
-        const existingSlug = existing
-          ? String(existing.name || '').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')
-          : '';
+        const isStableDefault = stage.id === getStableDefaultChannelStageId(stage.channelId, stage.name);
         const existingIsStableDefault = existing
-          ? existing.id === `stg_${existing.channelId}_${existingSlug}`
+          ? existing.id === getStableDefaultChannelStageId(existing.channelId, existing.name)
           : false;
         if (!existing || (isStableDefault && !existingIsStableDefault)) byName.set(key, stage);
       }
