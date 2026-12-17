@@ -1541,6 +1541,8 @@ export interface MemberPermissions {
 
 export interface TeamMemberProfile {
   id: string;
+  /** Linked Supabase Auth user ID, when login provisioning has completed. */
+  authUserId?: string | null;
   name: string;
   email: string;
   role: Role | string;
