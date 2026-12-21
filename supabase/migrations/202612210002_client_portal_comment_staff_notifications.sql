@@ -98,7 +98,7 @@ begin
 
         -- Only notify on newly appended, visible Client-authored comments.
         if lower(coalesce(v_new_comment->>'authorRole', '')) = 'client'
-          and coalesce((v_new_comment->>'isInternalOnly')::boolean, false) = false then
+          and lower(coalesce(v_new_comment->>'isInternalOnly', 'false')) <> 'true' then
 
           v_comment_id := coalesce(
             nullif(v_new_comment->>'id', ''),
@@ -144,7 +144,6 @@ create or replace function private._insert_client_staff_notification(
 )
 returns void
 language plpgsql
-security definer
 set search_path = ''
 as $function$
 declare
