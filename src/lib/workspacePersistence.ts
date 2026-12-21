@@ -454,25 +454,76 @@ export async function pushSnapshotToSupabaseBackground(
   collectionsToSync?: string[]
 ): Promise<void> {
   if (!isSupabaseConfigured || !supabase) return;
-  try {
-    const { data: sess } = await supabase.auth.getSession();
-    if (!sess?.session?.user) return;
-    const sanitized = sanitizeSnapshotForPersistence(snapshot);
 
+  try {
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    if (sessionError) throw sessionError;
+    const user = sessionData?.session?.user;
+    if (!user) return;
+
+    // Match background writes to the same collection boundaries enforced by RLS.
+    // The previous whole-workspace loop started with internal collections such as
+    // "leads"; a Client was denied there, which aborted the loop before its
+    // permitted requests/tickets could be written.
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (profileError) throw profileError;
+    const role = String(profile?.role || '').toLowerCase();
+
+    let allowedCollections: Set<string>;
+    if (role === 'admin' || role === 'account_manager') {
+      // Account Manager finance/proposal restrictions remain enforced by RLS.
+      // Per-collection error handling below lets other allowed collections sync.
+      allowedCollections = new Set(Object.keys(WORKSPACE_COLLECTION_MAP));
+    } else if (role === 'developer') {
+      allowedCollections = new Set([
+        'websiteTemplates',
+        'templateSources',
+        'websiteProjects',
+        'demoSites',
+        'demoPins',
+        'revealTokens',
+        'customVersions',
+      ]);
+    } else if (role === 'client') {
+      // Client RLS allows writes only to records owned by this linked Client.
+      allowedCollections = new Set(['requests', 'tickets']);
+    } else {
+      // Partner, Ads Manager, unknown, and unmapped roles have no
+      // mcp_workspace_records write policy. Fail closed.
+      allowedCollections = new Set();
+    }
+
+    const sanitized = sanitizeSnapshotForPersistence(snapshot);
     const targetCollections = collectionsToSync?.length
       ? collectionsToSync
       : Object.keys(WORKSPACE_COLLECTION_MAP);
+
     for (const collection of targetCollections) {
-      if (!WORKSPACE_COLLECTION_MAP[collection]) continue;
+      if (!WORKSPACE_COLLECTION_MAP[collection] || !allowedCollections.has(collection)) continue;
       const list = sanitized[collection];
       if (!Array.isArray(list) || list.length === 0) continue;
-      // Only upsert records updated or created recently, or small collections, to avoid flooding
-      const rows = list.slice(0, 200);
-      await writeCollectionToSupabase(collection, rows);
-    }
 
-  } catch {
-    // Silent best-effort background write-through; primary local state remains intact
+      // Keep a failure in one restricted collection from blocking later
+      // collections that this authenticated role is allowed to write.
+      const rows = list.slice(0, 200);
+      try {
+        await writeCollectionToSupabase(collection, rows);
+      } catch (error: any) {
+        console.warn(
+          `Workspace sync skipped collection "${collection}" for role "${role}":`,
+          error?.message || error
+        );
+      }
+    }
+  } catch (error: any) {
+    console.warn(
+      'Workspace background sync could not determine the authenticated write scope:',
+      error?.message || error
+    );
   }
 }
 
